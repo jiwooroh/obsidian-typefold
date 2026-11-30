@@ -622,7 +622,7 @@ body.ot-nav-shown .workspace-split.mod-left-split .workspace-sidedock-vault-prof
 .markdown-rendered .ot-home-embed .ot-home-hello { margin: 0; }
 .ot-home-head { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 34px; }
 .ot-home-head > div:first-child { flex: 1; min-width: 0; }
-.ot-home-hello { font-size: 30px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+.ot-home-hello { font-size: 32px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
 .ot-home-date { color: var(--text-muted); font-size: 14px; margin-top: 4px; }
 .ot-home-actions { display: flex; gap: 8px; }
 .ot-home-search { width: 240px; flex: none; }
@@ -1085,7 +1085,6 @@ body.is-mobile .ot-show-more { padding: 14px; font-size: 14px; }
 
 /* 4. Home on phones */
 body.is-phone .ot-home { padding: 20px 14px 40px; }
-body.is-phone .ot-home-hello { font-size: 25px; }
 body.is-phone .ot-home-head { flex-direction: column; align-items: stretch; gap: 12px; margin-bottom: 24px; }
 body.is-phone .ot-home-actions { width: 100%; }
 body.is-phone .ot-home-search { flex: 1; width: auto; height: 40px; }
@@ -2013,3 +2012,19 @@ body.is-phone .workspace-leaf-content.ot-cover-full .ot-home.has-full-banner > .
 .workspace-leaf-content.ot-object-note.ot-cover-inset .ot-note-top .ot-banner { height: 200px; }
 body.is-phone .workspace-leaf-content.ot-object-note.ot-cover-inset .ot-note-top .ot-banner { height: 140px; }
 .ot-home:not(.has-full-banner) > .ot-home-banner { height: clamp(180px, 26vh, 260px); }
+
+/* Home in a narrow pane (a split, a sidebar, a small window): size by the pane, not the window */
+.ot-home-root { container-type: inline-size; container-name: ot-home; }
+.ot-home-head > div:first-child { min-width: 0; flex: 1 1 auto; }
+@container ot-home (max-width: 720px) {
+  .ot-home { padding: 28px 18px 48px; }
+  .ot-home-hello { font-size: 22px; }
+  .ot-home-head { flex-direction: column; align-items: stretch; gap: 14px; }
+  .ot-home-actions { width: 100%; }
+  .ot-home-search { flex: 1 1 auto; width: auto; min-width: 0; }
+}
+@container ot-home (max-width: 420px) {
+  .ot-home { padding: 20px 14px 40px; }
+  .ot-home-hello { font-size: 20px; }
+  .ot-home-types { grid-template-columns: 1fr; }
+}
