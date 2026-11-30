@@ -64,6 +64,9 @@ One dialog for creating and editing a type, in three tabs:
 ### Type pages and folder boards
 - A type's page: a banner in the type's colour, chips, and an embedded Bases board of all its notes.
 - With [Folder notes](https://github.com/lostpaul/obsidian-folder-notes), clicking a folder opens its folder note with a board of that folder's notes. Typefold only creates folder notes when you ask it to.
+- **Folder contents**: click the "N notes" chip under a type page's or folder note's title to see what's inside as a List, a Gallery with previews or a Board, grouped by any property, with New note and New folder at the bottom.
+
+![Folder contents](docs/folder-contents.png)
 
 ### Notes
 - A Notion-like top: a banner as wide as the text (or a cover across the whole note with the icon on its edge), then the title, type chips, a properties chip, and buttons to set an icon, a banner and the note's style.
