@@ -1627,6 +1627,26 @@ body.ot-no-chips .ot-note-chipsrow > .ot-chips { display: none !important; }
 .ot-tag-subtags { margin-bottom: 10px; }
 .ot-tag-sub-cnt { margin-left: 5px; font-size: 11px; opacity: .65; }
 .ot-tag-folderbox { margin-top: 12px; }
+.ot-col-search {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid var(--background-modifier-border); background: var(--background-primary);
+  color: var(--text-muted); margin-left: auto; min-width: 140px; max-width: 220px;
+}
+.ot-col-search:focus-within { border-color: var(--interactive-accent); }
+.ot-col-search-ic { display: inline-flex; flex: none; opacity: .7; }
+.ot-col-search-ic svg { width: 13px; height: 13px; }
+.ot-col-search input, .ot-col-search input:focus, .ot-col-search input:hover {
+  flex: 1; min-width: 0; width: 100%; border: none !important; background: transparent !important; box-shadow: none !important;
+  padding: 0; height: 100%; font-size: 12.5px; color: var(--text-normal);
+}
+.ot-col-search-clr { display: inline-flex; cursor: pointer; opacity: .65; }
+.ot-col-search-clr:hover { opacity: 1; color: var(--text-normal); }
+.ot-col-search-clr svg { width: 12px; height: 12px; }
+.ot-fb-thumb {
+  width: 18px !important; height: 18px !important; object-fit: cover; border-radius: 4px; flex: none;
+  background: var(--background-secondary) !important; outline: none !important; pointer-events: none;
+}
+.ot-col-more { margin-top: 8px; border-top: 1px solid var(--background-modifier-border); border-radius: 0 0 8px 8px; }
 .ot-tag-more { color: var(--text-muted); background: var(--background-modifier-hover); }
 .ot-collections-chip { white-space: nowrap; }
 
@@ -1857,30 +1877,30 @@ body.is-phone .ot-object-note .ot-note-top .ot-banner { height: clamp(110px, 22v
 .ot-header-crumbs.ot-show-current > .ot-crumb-sep:last-of-type { display: inline; }
 
 /* banner width "Inside the text": rounded banner, icon slightly overlapping its bottom edge */
-body:not(.ot-banner-full) .ot-object-note .ot-note-top .ot-banner { border-radius: 10px; height: 150px; margin: 0; }
-body.is-phone:not(.ot-banner-full) .ot-object-note .ot-note-top .ot-banner { height: 110px; }
-body:not(.ot-banner-full) .ot-object-note .ot-note-top .ot-banner-generated { border: 1px solid color-mix(in srgb, var(--ot-color) 18%, transparent); }
-body:not(.ot-banner-full) .ot-note-top + .ot-page-icon,
-body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon + .ot-page-icon,
-body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon,
-body:not(.ot-banner-full) .ot-note-top + .iconize-inline-title-wrapper .iconize-title-icon {
+.ot-object-note.ot-cover-inset .ot-note-top .ot-banner { border-radius: 10px; height: 150px; margin: 0; }
+body.is-phone .ot-object-note.ot-cover-inset .ot-note-top .ot-banner { height: 110px; }
+.ot-object-note.ot-cover-inset .ot-note-top .ot-banner-generated { border: 1px solid color-mix(in srgb, var(--ot-color) 18%, transparent); }
+.ot-cover-inset .ot-note-top + .ot-page-icon,
+.ot-cover-inset .ot-note-top + .iconize-title-icon + .ot-page-icon,
+.ot-cover-inset .ot-note-top + .iconize-title-icon,
+.ot-cover-inset .ot-note-top + .iconize-inline-title-wrapper .iconize-title-icon {
   position: relative; z-index: 2;
   margin-top: -22px !important; margin-bottom: 6px !important; margin-left: 12px;
   filter: none;
 }
-body:not(.ot-banner-full) .ot-note-top + .ot-page-icon-img,
-body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon + .ot-page-icon-img {
+.ot-cover-inset .ot-note-top + .ot-page-icon-img,
+.ot-cover-inset .ot-note-top + .iconize-title-icon + .ot-page-icon-img {
   width: 72px; height: 72px; border-radius: 12px;
   margin-top: -28px !important;
 }
-body:not(.ot-banner-full) .ot-note-top + .ot-page-icon svg,
-body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon + .ot-page-icon svg { width: 52px; height: 52px; }
-body:not(.ot-banner-full) .ot-note-top + .ot-page-icon.ot-iconize svg,
-body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize svg { width: 52px !important; height: 52px !important; }
-body:not(.ot-banner-full) .ot-note-top + .ot-page-icon.ot-iconize,
-body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize,
-body:not(.ot-banner-full) .ot-note-top + .ot-page-icon .ot-emoji,
-body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon + .ot-page-icon .ot-emoji { font-size: 52px; line-height: 1.1; }
+.ot-cover-inset .ot-note-top + .ot-page-icon svg,
+.ot-cover-inset .ot-note-top + .iconize-title-icon + .ot-page-icon svg { width: 52px; height: 52px; }
+.ot-cover-inset .ot-note-top + .ot-page-icon.ot-iconize svg,
+.ot-cover-inset .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize svg { width: 52px !important; height: 52px !important; }
+.ot-cover-inset .ot-note-top + .ot-page-icon.ot-iconize,
+.ot-cover-inset .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize,
+.ot-cover-inset .ot-note-top + .ot-page-icon .ot-emoji,
+.ot-cover-inset .ot-note-top + .iconize-title-icon + .ot-page-icon .ot-emoji { font-size: 52px; line-height: 1.1; }
 .ot-note-top + .iconize-inline-title-wrapper:not(:has(.iconize-title-icon)) { margin-top: 18px; }
 
 /* breadcrumb back in the page, right above the title: no note name (the title is right below) */
@@ -1892,16 +1912,16 @@ body:not(.ot-banner-full) .ot-note-top + .iconize-title-icon + .ot-page-icon .ot
 .ot-breadcrumb + .inline-title, .ot-breadcrumb + .iconize-inline-title-wrapper { margin-top: 2px; }
 
 /* icon closer to the cover: deeper on its edge (full-width banner) */
-body.ot-banner-full .ot-note-top + .ot-page-icon,
-body.ot-banner-full .ot-note-top + .iconize-title-icon + .ot-page-icon { margin-top: -54px !important; position: relative; z-index: 2; }
-body.ot-banner-full .ot-note-top + .ot-page-icon.ot-iconize svg,
-body.ot-banner-full .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize svg { width: 72px !important; height: 72px !important; }
-body.ot-banner-full .ot-note-top + .ot-page-icon.ot-iconize,
-body.ot-banner-full .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize,
-body.ot-banner-full .ot-note-top + .ot-page-icon .ot-emoji,
-body.ot-banner-full .ot-note-top + .iconize-title-icon + .ot-page-icon .ot-emoji { font-size: 68px; line-height: 1.1; }
-body.ot-banner-full .ot-note-top + .iconize-title-icon,
-body.ot-banner-full .ot-note-top + .iconize-inline-title-wrapper .iconize-title-icon { margin-top: -58px !important; }
+.ot-cover-full .ot-note-top + .ot-page-icon,
+.ot-cover-full .ot-note-top + .iconize-title-icon + .ot-page-icon { margin-top: -54px !important; position: relative; z-index: 2; }
+.ot-cover-full .ot-note-top + .ot-page-icon.ot-iconize svg,
+.ot-cover-full .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize svg { width: 72px !important; height: 72px !important; }
+.ot-cover-full .ot-note-top + .ot-page-icon.ot-iconize,
+.ot-cover-full .ot-note-top + .iconize-title-icon + .ot-page-icon.ot-iconize,
+.ot-cover-full .ot-note-top + .ot-page-icon .ot-emoji,
+.ot-cover-full .ot-note-top + .iconize-title-icon + .ot-page-icon .ot-emoji { font-size: 68px; line-height: 1.1; }
+.ot-cover-full .ot-note-top + .iconize-title-icon,
+.ot-cover-full .ot-note-top + .iconize-inline-title-wrapper .iconize-title-icon { margin-top: -58px !important; }
 .ot-note-top + .ot-page-icon + .ot-breadcrumb,
 .ot-note-top + .iconize-title-icon + .ot-page-icon + .ot-breadcrumb,
 .ot-note-top + .iconize-title-icon + .ot-breadcrumb { margin-top: 8px; }
@@ -1945,3 +1965,51 @@ body.ot-crumbs-header:not(.is-mobile) .mod-root .workspace-leaf-content[data-typ
 /* no banner: a little more room above the icon / title (scrolls with the note) */
 .mod-root .workspace-leaf-content[data-type="markdown"]:not(.ot-has-banner) .cm-editor > .cm-scroller > .cm-sizer,
 .mod-root .workspace-leaf-content[data-type="markdown"]:not(.ot-has-banner) .markdown-preview-sizer { padding-top: 48px !important; }
+
+/* Home: banner and font */
+.ot-home > .ot-home-banner { margin: -20px 0 24px; height: clamp(140px, 22vh, 220px); }
+.ot-home-embed .ot-home > .ot-home-banner { margin-top: 0; }
+.ot-home.has-font, .ot-home.has-font .ot-home-hello, .ot-home.has-font .ot-home-title, .ot-home.has-font .ot-home-type-name { font-family: var(--ot-home-font) !important; }
+.ot-home-banner { position: relative; }
+.ot-home-look { position: absolute; right: 12px; bottom: 12px; z-index: 2; display: flex; gap: 4px; opacity: 0; transition: opacity 0.15s ease; white-space: nowrap; }
+.ot-home-banner:hover .ot-home-look, .ot-home-look:focus-within { opacity: 1; }
+body.is-mobile .ot-home-look { opacity: 1; }
+.ot-home-look-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 6px; font-size: 12.5px; color: var(--text-muted); cursor: pointer; font-family: var(--font-interface);
+  background: color-mix(in srgb, var(--background-primary) 82%, transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.ot-home-look-btn:hover { background: var(--background-primary); color: var(--text-normal); }
+.ot-home-look-btn svg { width: 14px; height: 14px; }
+
+/* Home with a full-width banner: square edges, flush with the pane */
+.ot-home.has-full-banner > .ot-home-banner { border-radius: 0; height: clamp(150px, 26vh, 260px); max-width: none; }
+
+/* full-width cover: the header bar floats over it, so the cover reaches the very top of the pane */
+.workspace-leaf-content.ot-cover-top { position: relative; }
+.workspace-leaf-content.ot-cover-top > .view-header {
+  position: absolute !important; top: 0; left: 0; right: 0; z-index: 5;
+  background: transparent !important; border-bottom: none !important; box-shadow: none !important;
+}
+.workspace-leaf-content.ot-cover-top > .view-content { padding-top: 0 !important; margin-top: 0 !important; }
+.workspace-leaf-content.ot-cover-full > .view-header .clickable-icon,
+.workspace-leaf-content.ot-cover-full > .view-header .view-header-title-container > div {
+  background: color-mix(in srgb, var(--background-primary) 72%, transparent);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border-radius: 6px;
+}
+.workspace-leaf-content.ot-cover-full .ot-note-top .ot-banner,
+.ot-home.has-full-banner > .ot-home-banner { border-radius: 0 !important; }
+/* a banner without an icon: the same room before the title, full width or inside the text */
+.workspace-leaf-content.ot-cover-top .ot-note-top + .inline-title,
+.workspace-leaf-content.ot-cover-top .ot-note-top + .iconize-inline-title-wrapper,
+.workspace-leaf-content.ot-cover-top .ot-note-top + .ot-breadcrumb { margin-top: 12px !important; }
+/* the editor adds 4px of its own above the title */
+.workspace-leaf-content.ot-cover-top .markdown-source-view .ot-note-top + .inline-title,
+.workspace-leaf-content.ot-cover-top .markdown-source-view .ot-note-top + .iconize-inline-title-wrapper,
+.workspace-leaf-content.ot-cover-top .markdown-source-view .ot-note-top + .ot-breadcrumb { margin-top: 8px !important; }
+/* full-width covers are taller: they now also run under the header bar */
+.workspace-leaf-content.ot-cover-full.ot-object-note .ot-note-top .ot-banner,
+.workspace-leaf-content.ot-cover-full .ot-home.has-full-banner > .ot-home-banner { height: clamp(210px, 34vh, 340px); }
+body.is-phone .workspace-leaf-content.ot-cover-full.ot-object-note .ot-note-top .ot-banner,
+body.is-phone .workspace-leaf-content.ot-cover-full .ot-home.has-full-banner > .ot-home-banner { height: clamp(150px, 26vh, 220px); }
+/* inside-the-text banners: taller too */
+.workspace-leaf-content.ot-object-note.ot-cover-inset .ot-note-top .ot-banner { height: 200px; }
+body.is-phone .workspace-leaf-content.ot-object-note.ot-cover-inset .ot-note-top .ot-banner { height: 140px; }
+.ot-home:not(.has-full-banner) > .ot-home-banner { height: clamp(180px, 26vh, 260px); }

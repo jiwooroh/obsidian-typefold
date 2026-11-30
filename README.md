@@ -71,19 +71,21 @@ One dialog for creating and editing a type, in three tabs:
 ### Notes
 - A Notion-like top: a banner as wide as the text (or a cover across the whole note with the icon on its edge), then the title, type chips, a properties chip, and buttons to set an icon, a banner and the note's style.
 - **Types from the title bar**: the type chip opens a picker — tick one or more object types for the note.
-- **Note style**: set a note's width and font from the bar or the ⋯ menu.
+- **Note style**: set a note's width and font from the bar or the ⋯ menu. Font options are fonts you pick from those installed.
 - **Folder contents** under folder notes and type pages, as a List, a Gallery with previews or a Board, grouped by any property.
 - **Properties under the title**: the properties chip opens an editable box, written in Markdown (line breaks kept). List values show as chips you can colour (shared with Pretty Properties when installed). Right-click a property to rename it, change its type, choose when it shows (always, when filled, never), move or remove it; drag to reorder. Prefer Obsidian's own Properties? *Settings → Notes → Properties view*.
 - **Breadcrumb**: the folders a note sits in, in a slim header bar that shows when you point at it, or above the title.
-- Banners can **Fill**, **Fit** or be dragged to a new position, or borrow the banner of a folder above the note or of its object type.
+- Banners can **Fill**, **Fit** or be dragged to a new position, or borrow the banner of a folder above the note or of its object type. Right-click a banner to make it **full width** or **inside the text** for that page alone; full-width banners run up under the header bar.
+- **Light and dark banners**: put a same-named copy of a banner image in a `dark` folder next to it, and it's used whenever Obsidian is in dark mode.
 - Links get a small icon of the linked note — its own, its folder's or its type's.
 - **Tag pages**: click a tag for a page of every note that has it, with a tab for each object type and List, Gallery or Board.
+- **File collections**: Images, PDFs, Videos, Audio and Tags in the sidebar open a page of their own, with search, tabs by extension or object type, and List, Gallery or Board.
 - **Related** at the bottom: notes that link here and notes this one links to, grouped by type, as cards.
 
 ![Note header](docs/note.png)
 
 ### Home dashboard and new-tab search
-- **Home**: a greeting that changes with the time, the day and the weather, your types as cards (pick which ones), pinned notes and recently edited notes. Or make Home open **any note you choose**.
+- **Home**: a greeting that changes with the time, the day and the weather, your types as cards (pick which ones), pinned notes and recently edited notes — with its own banner and font. Or make Home open **any note you choose**.
 - **Home as a note**: put an empty ` ```typefold-home ``` ` code block in any note and the same dashboard appears there.
 - **New tab (⌘T)**: a search panel — recent notes grouped by date, fuzzy search, filter by type, preview on the right. `↵` open · `⌘↵` new tab · `⌘L` copy link.
 
