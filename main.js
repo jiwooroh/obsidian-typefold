@@ -7,8 +7,55 @@ const { ViewPlugin, Decoration, WidgetType } = require("@codemirror/view");
 const { RangeSetBuilder } = require("@codemirror/state");
 
 let ICONIZE_API = () => null;
-/** Lucide ids are kebab-case; Iconize pack icons are PascalCase with a pack prefix (FasCircle, BoBxsFolder, LiBrain) */
+let VAULT_APP = null;
+function parseImageIcon(id) {
+  if (typeof id !== "string") return null;
+  const m = /^img(?:@([0-9.]+),(-?[0-9.]+),(-?[0-9.]+))?:([\s\S]+)$/.exec(id);
+  if (m) return { scale: Number(m[1]) || 1, x: Number(m[2]) || 0, y: Number(m[3]) || 0, raw: m[4] };
+  if (/^(https?:|data:image\/)/i.test(id)) return { scale: 1, x: 0, y: 0, raw: id };
+  return null;
+}
+function formatImageIcon(raw, scale = 1, x = 0, y = 0) {
+  scale = Math.round(Math.min(3, Math.max(0.5, Number(scale) || 1)) * 100) / 100;
+  x = Math.round(Math.min(60, Math.max(-60, Number(x) || 0)) * 10) / 10;
+  y = Math.round(Math.min(60, Math.max(-60, Number(y) || 0)) * 10) / 10;
+  return scale === 1 && x === 0 && y === 0 ? `img:${raw}` : `img@${scale},${x},${y}:${raw}`;
+}
+function isImageIcon(id) { return !!parseImageIcon(id); }
+function resolveImageIconSrc(id) {
+  const p = parseImageIcon(id);
+  if (!p) return "";
+  if (/^(https?:|data:image\/)/i.test(p.raw)) return p.raw;
+  const f = VAULT_APP?.vault?.getAbstractFileByPath?.(normalizePath(p.raw));
+  return f && f.extension ? VAULT_APP.vault.getResourcePath(f) : "";
+}
+function applyImgIconTransform(img, parsed) {
+  if (!img || !parsed) return;
+  const { scale, x, y } = parsed;
+  img.style.transform = scale === 1 && x === 0 && y === 0 ? "" : `translate(${x}%, ${y}%) scale(${scale})`;
+}
+/** Lucide ids are kebab-case; Iconize pack icons are PascalCase with a pack prefix (FasCircle, BoBxsFolder, LiBrain); image icons start with img: or http(s):// */
+function normalizeImageUrl(u) {
+  u = String(u || "").trim();
+  try {
+    const parsed = new URL(u);
+    if (/google\./i.test(parsed.hostname) && parsed.pathname === "/imgres" && parsed.searchParams.get("imgurl")) {
+      return parsed.searchParams.get("imgurl");
+    }
+  } catch (e) {}
+  return u;
+}
 function setIcon(el, id, color) {
+  const imgParsed = parseImageIcon(id);
+  if (imgParsed) {
+    el.empty();
+    const src = resolveImageIconSrc(id);
+    if (src) {
+      const img = el.createEl("img", { cls: "ot-img-icon", attr: { src, alt: "", loading: "lazy", referrerpolicy: "no-referrer", draggable: "false" } });
+      applyImgIconTransform(img, imgParsed);
+    }
+    return;
+  }
   // an emoji picked as an icon is drawn as text
   if (id && /\p{Extended_Pictographic}/u.test(id) && !/^[\w-]+$/.test(id)) { el.empty(); el.createSpan({ cls: "ot-emoji", text: id }); return; }
   if (id && /^[A-Z]/.test(id)) {
@@ -17,8 +64,13 @@ function setIcon(el, id, color) {
     if (api) {
       const k = id + "|" + (color || "");
       const cached = SVG_CACHE.get(k);
-      if (cached != null) { el.innerHTML = cached; return; }
-      try { api.setIconForNode(id, el, color); SVG_CACHE.set(k, el.innerHTML); return; } catch (e) {}
+      if (cached) { el.innerHTML = cached; return; }
+      try {
+        el.empty();
+        api.setIconForNode(id, el, color);
+        if (el.firstChild || el.textContent) { SVG_CACHE.set(k, el.innerHTML); return; }
+      } catch (e) {}
+      if (id.startsWith("Li")) { obsidianSetIcon(el, id.slice(2).replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Za-z])([0-9])/g, "$1-$2").toLowerCase()); return; }
     }
   }
   obsidianSetIcon(el, id);
@@ -50,6 +102,7 @@ function searchIcons(q, limit = 240, pack = "all") {
 const VIEW_TYPE = "typefold-view";
 const HOME_VIEW = "typefold-home";
 const TASKS_VIEW = "typefold-tasks";
+const TAG_VIEW = "typefold-tag";
 const LEGACY_VIEWS = { "object-types-view": VIEW_TYPE, "object-types-home": HOME_VIEW };
 
 /* Apple system colors (light) */
@@ -212,8 +265,20 @@ const DEFAULT_SETTINGS = {
   showNoteTags: false, // tag pills under a note's chips (off by default)
   showBreadcrumb: true, // the note's folder path
   breadcrumbPlace: "header", // "header": in a slim header bar, shown on hover · "title": above the title
-  bannerWidth: "full", // "full": a cover across the whole pane (Notion-style); "inset": a rounded banner inside the text width
+  bannerWidth: "inset", // "inset" (default): a rounded banner inside the text width; "full": a cover across the whole pane (Notion-style)
   propertiesView: "typefold", // "typefold": the properties chip opens Typefold's editable box; "obsidian": Obsidian's own properties // "all" | "picked" (only notes turned on from their ⋯ menu) | "off"
+  enableNoteStyle: true, // Width & Font cssclasses picker in the note bar + ⋯ menu (and hides cssclasses from the property box)
+  noteWidthOptions: [
+    { label: "Default", cls: "" },
+    { label: "Wide", cls: "wide" },
+    { label: "Max", cls: "max" },
+  ],
+  noteFontOptions: [
+    { label: "Sans", cls: "" },
+    { label: "Serif", cls: "serif-note" },
+    { label: "Mono", cls: "mono-note" },
+    { label: "Hand", cls: "hand-note" },
+  ],
   tabAliasNotes: {}, // path → true (show) / false (hide): per-note choice from the ⋯ menu // switching to another tab closes the Home tab
   newTabSearch: true,
   userName: "",
@@ -223,6 +288,8 @@ const DEFAULT_SETTINGS = {
   weatherLon: null,
   home: { recentView: "list", recentCount: 12, typeNotes: 3, showTypeChips: true },
   pinned: [], // { kind: "type"|"note", id }
+  treeOrder: {}, // containerKey (typeKey or fold:...) -> ordered child paths (folders & files)
+  listOrder: {}, // view key -> ordered file paths for manual sort in the list pane
   types: {},
 };
 
@@ -246,6 +313,7 @@ function typeValues(raw) {
 function paintIcon(el, icon, color) {
   el.empty();
   el.addClass("ot-icon");
+  el.toggleClass("ot-icon-img", isImageIcon(icon));
   el.style.setProperty("--ot-color", color);
   setIcon(el, icon);
   return el;
@@ -280,13 +348,15 @@ class TypefoldPlugin extends Plugin {
     this.backlinkCache = null;
     this.propsVisible = !this.settings.hideProperties;
 
+    VAULT_APP = this.app;
     ICONIZE_API = () => this.app.plugins?.plugins?.["obsidian-icon-folder"]?.api || null;
     // a load that failed half-way never unloads, so clear what it registered or this load throws "already registered"
-    for (const t of [VIEW_TYPE, HOME_VIEW, TASKS_VIEW]) { try { if (this.app.viewRegistry?.viewByType?.[t]) this.app.viewRegistry.unregisterView(t); } catch (e) {} }
+    for (const t of [VIEW_TYPE, HOME_VIEW, TASKS_VIEW, TAG_VIEW]) { try { if (this.app.viewRegistry?.viewByType?.[t]) this.app.viewRegistry.unregisterView(t); } catch (e) {} }
     try { require("obsidian").MarkdownPreviewRenderer?.unregisterCodeBlockPostProcessor?.("typefold-home"); } catch (e) {}
     this.registerView(VIEW_TYPE, (leaf) => new TypefoldView(leaf, this));
     this.registerView(HOME_VIEW, (leaf) => new HomeView(leaf, this));
     this.registerView(TASKS_VIEW, (leaf) => new TasksView(leaf, this));
+    this.registerView(TAG_VIEW, (leaf) => new TagView(leaf, this));
     // the Tasks row was hidden by default before; show it once for existing vaults
     if (Array.isArray(this.settings.smartItems)) this.settings.smartItems = this.settings.smartItems.filter((k) => k !== "smart:recent");
     if (!this.settings.tagPillsDefaulted) { this.settings.tagPillsDefaulted = true; this.settings.showNoteTags = false; } // tags start hidden
@@ -326,15 +396,26 @@ class TypefoldPlugin extends Plugin {
     this.addCommand({ id: "new-type", name: "Create new object type…", callback: () => new NewTypeModal(this).open() });
     this.addCommand({ id: "edit-type", name: "Edit object type…", callback: () => new TypePickerModal(this, (key) => new TypeConfigModal(this, key).open()).open() });
     this.addCommand({ id: "toggle-properties", name: "Toggle properties in object notes", callback: () => this.toggleProps() });
+    this.addCommand({
+      id: "make-folder-note",
+      name: "Make folder note for current note",
+      checkCallback: (checking) => {
+        const f = this.app.workspace.getActiveFile();
+        if (!this.canMakeFolderNoteForFile(f)) return false;
+        if (!checking) this.makeFolderNoteForFile(f);
+        return true;
+      },
+    });
     this.addSettingTab(new TypefoldSettingTab(this.app, this));
-
-    this.statusEl = this.addStatusBarItem();
-    this.statusEl.addClass("ot-status");
 
     this.requestRebuild = debounce(() => this.rebuild(), 300, true);
     this.requestDecorate = debounce(() => this.decorateAll(), 150, true);
+    this._dirtyFiles = new Set();
     const soft = debounce(() => this.softRefresh(), 900, true);
-    this.registerEvent(this.app.metadataCache.on("changed", () => soft()));
+    this.registerEvent(this.app.metadataCache.on("changed", (file) => {
+      if (file) this._dirtyFiles.add(file);
+      soft();
+    }));
     // TaskNotes updates its cache right after the metadata cache; give it a moment
     const tasksSoft = debounce(() => this.refreshTasks(), 500, true);
     this.registerEvent(this.app.metadataCache.on("changed", () => {
@@ -352,7 +433,7 @@ class TypefoldPlugin extends Plugin {
     this.registerEvent(this.app.vault.on("create", () => this.requestRebuild()));
     this.registerEvent(this.app.vault.on("delete", (f) => {
       let dirty = false;
-      for (const k of ["defaultBanners", "tabAliasNotes", "bannerStyles"]) if (this.settings[k] && f.path in this.settings[k]) { delete this.settings[k][f.path]; dirty = true; }
+      for (const k of ["defaultBanners", "tabAliasNotes", "bannerStyles", "parentIcons", "folderBoxOpenMap", "folderBoxViewMap", "folderBoxPreviewMap", "folderBoxBoardGroup"]) if (this.settings[k] && f.path in this.settings[k]) { delete this.settings[k][f.path]; dirty = true; }
       if (dirty) this.saveData(this.settings);
       this.requestRebuild();
     }));
@@ -362,7 +443,8 @@ class TypefoldPlugin extends Plugin {
       l.view?.render?.();
     }), 1500, true);
     this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-      if (leaf?.view?._stale && leaf.view.getViewType?.() === HOME_VIEW) { leaf.view._stale = false; leaf.view.render(); }
+      const vt = leaf?.view?.getViewType?.();
+      if (leaf?.view?._stale && (vt === HOME_VIEW || vt === TAG_VIEW)) { leaf.view._stale = false; leaf.view.render(); }
     }));
     this.registerEvent(this.app.vault.on("modify", () => refreshHome()));
     this.registerEvent(this.app.vault.on("rename", (f, old) => { this.renamePinned(old, f.path); this.requestRebuild(); }));
@@ -383,6 +465,35 @@ class TypefoldPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("active-leaf-change", navShown));
     this.app.workspace.onLayoutReady(navShown);
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.requestDecorate()));
+    // the note's ⋯ menu: turn this note into a folder note
+    this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
+      if (source !== "more-options" || !this.canMakeFolderNoteForFile(file)) return;
+      menu.addItem((i) => {
+        i.setTitle("Make folder note for this").setIcon("folder-plus").onClick(() => this.makeFolderNoteForFile(file));
+        i.setSection?.("action");
+      });
+    }));
+    // the note's ⋯ menu: note width & font (cssclasses)
+    this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
+      if (source !== "more-options" || !file || file.extension !== "md" || this.settings.enableNoteStyle === false) return;
+      menu.addItem((i) => {
+        i.setTitle("Note style").setIcon("sliders-horizontal");
+        i.setSection?.("view");
+        const sub = i.setSubmenu?.();
+        const target = sub || menu;
+        const fOpts = this.noteFontOpts(), wOpts = this.noteWidthOpts();
+        const curFont = this.activeStyleOption(file, fOpts), curWidth = this.activeStyleOption(file, wOpts);
+        for (const o of fOpts) {
+          target.addItem((s2) => s2.setTitle(sub ? `Font: ${o.label}` : `Note font: ${o.label}`).setChecked(curFont === o)
+            .onClick(() => this.setNoteStyleClass(file, fOpts, o.cls)));
+        }
+        if (sub) sub.addSeparator();
+        for (const o of wOpts) {
+          target.addItem((s2) => s2.setTitle(sub ? `Width: ${o.label}` : `Note width: ${o.label}`).setChecked(curWidth === o)
+            .onClick(() => this.setNoteStyleClass(file, wOpts, o.cls)));
+        }
+      });
+    }));
     // the note's ⋯ menu: choose which properties show under the title (opens its type's settings there)
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
       if (source !== "more-options" || !file || file.extension !== "md") return;
@@ -456,7 +567,7 @@ class TypefoldPlugin extends Plugin {
     }));
     this.registerMarkdownPostProcessor((el, ctx) => {
       if (this.settings.linkIcons) this.addLinkIconsToDom(el, ctx.sourcePath);
-      this.requestDecorate();
+      if (el.querySelector?.(".inline-title")) this.requestDecorate();
     });
 
     this.applyBodyClasses();
@@ -524,6 +635,11 @@ class TypefoldPlugin extends Plugin {
   }
 
   onunload() {
+    this.closeTypePopover?.();
+    this.closeNoteStylePopover?.();
+    this.closePropChipPopover?.();
+    this._excerptIO?.disconnect();
+    this._excerptIO = null;
     for (const ro of this._coverROs || []) { try { ro.disconnect(); } catch (e) {} }
     document.querySelectorAll(".ot-header-crumbs").forEach((el) => el.remove());
     document.querySelectorAll(".ot-crumbs-in-header").forEach((el) => el.removeClass("ot-crumbs-in-header"));
@@ -576,8 +692,13 @@ class TypefoldPlugin extends Plugin {
   /** folders a type is defined by */
   typeFolders(key) { return (this.settings.types[key]?.folders || []).map((f) => normalizePath(f)); }
 
+  saveSettingsDeferred() {
+    (this._saveDef ||= debounce(() => this.saveData(this.settings), 1500, true))();
+  }
   async saveSettings(rebuild = true) {
     this.bumpDeco();
+    this._folderStyles = null;
+    this._nearestFolderIcon = null;
     await this.saveData(this.settings);
     this.applyBodyClasses();
     if (rebuild) this.rebuild();
@@ -765,20 +886,85 @@ class TypefoldPlugin extends Plugin {
   }
 
   /* ── note icons ── */
+  usesParentIcon(file) { return !!(file && this.settings.parentIcons?.[file.path]); }
+  /** icons a note can borrow, nearest first: parent folders with an icon, then its object types */
+  iconSources(file) {
+    const out = [];
+    if (!file) return out;
+    const typeKey = this.typeOfFile(file);
+    const fallbackColor = typeKey ? this.colorFor(typeKey) : NO_COLOR;
+    const seenFolder = new Set();
+    for (let fo = file.parent; fo && fo.path && fo.path !== "/"; fo = fo.parent) {
+      const fi = this.crumbIconInfo(fo.path, null, null);
+      if (!fi) continue;
+      seenFolder.add(fo.path);
+      const info = fi.iconize
+        ? { iconize: fi.iconize, color: fi.iconize.color || fallbackColor }
+        : { icon: fi.icon, color: fi.color || fallbackColor };
+      out.push({ id: "folder:" + fo.path, label: fo.name, kind: "Parent folder", info });
+    }
+    for (const tk of this.typesOfFile(file)) {
+      const tc = this.settings.types[tk];
+      const tColor = this.colorFor(tk);
+      const tFolders = this.typeFolders(tk);
+      const tIz = !tc?.icon && tFolders.length === 1 ? this.iconizeInfo(tFolders[0]) : null;
+      const info = tIz?.name
+        ? { iconize: tIz, color: tIz.color || tColor }
+        : { icon: this.iconFor(tk), color: tColor };
+      out.push({ id: "type:" + tk, label: this.labelFor(tk), kind: "Object type", info });
+    }
+    return out;
+  }
+  parentIconSource(file) {
+    const want = file && this.settings.parentIcons?.[file.path];
+    if (!want) return null;
+    const all = this.iconSources(file);
+    return all.find((x) => x.id === want) || all[0] || null;
+  }
+  resolvedParentIcon(file) {
+    return this.parentIconSource(file)?.info || null;
+  }
+  async setParentIcon(file, sourceId) {
+    if (!file) return;
+    this.settings.parentIcons ||= {};
+    if (sourceId) {
+      if (this.iconizePlugin()) await this.writeIconize(file.path, null);
+      if (this.settings.noteIcons?.[file.path]) delete this.settings.noteIcons[file.path];
+      this.settings.parentIcons[file.path] = sourceId;
+    } else {
+      delete this.settings.parentIcons[file.path];
+    }
+    await this.saveSettings(false);
+    this.afterIconChange(file);
+  }
   noteIcon(file) {
+    const own = this.settings.noteIcons?.[file.path];
+    if (own && isImageIcon(own.icon)) return { own };
     const iz = this.iconizeInfo(file.path);
     if (iz) return { iconize: iz };
-    const own = this.settings.noteIcons?.[file.path];
-    return own ? { own } : null;
+    if (own) return { own };
+    const pSrc = this.parentIconSource(file);
+    return pSrc ? { parent: pSrc } : null;
   }
   async setNoteIcon(file, icon, color) {
-    if (this.iconizePlugin()) {
+    let clearedParent = false;
+    if (this.settings.parentIcons?.[file.path]) { delete this.settings.parentIcons[file.path]; clearedParent = true; }
+    if (icon && isImageIcon(icon)) {
+      if (this.iconizePlugin()) await this.writeIconize(file.path, null);
+      this.settings.noteIcons ||= {};
+      this.settings.noteIcons[file.path] = { icon, color: NO_COLOR };
+      await this.saveSettings(false);
+    } else if (!icon) {
+      if (this.iconizePlugin()) await this.writeIconize(file.path, null);
+      if (this.settings.noteIcons?.[file.path]) { delete this.settings.noteIcons[file.path]; await this.saveSettings(false); }
+      else if (clearedParent) await this.saveSettings(false);
+    } else if (this.iconizePlugin()) {
       await this.writeIconize(file.path, icon, color);
       if (this.settings.noteIcons?.[file.path]) { delete this.settings.noteIcons[file.path]; await this.saveSettings(false); }
+      else if (clearedParent) await this.saveSettings(false);
     } else {
       this.settings.noteIcons ||= {};
-      if (icon) this.settings.noteIcons[file.path] = { icon, color };
-      else delete this.settings.noteIcons[file.path];
+      this.settings.noteIcons[file.path] = { icon, color };
       await this.saveSettings(false);
     }
     this.afterIconChange(file);
@@ -786,9 +972,12 @@ class TypefoldPlugin extends Plugin {
   afterIconChange(file) {
     this.bumpDeco();
     this._linkInfo = new Map();
+    this._folderStyles = null;
+    this._nearestFolderIcon = null;
     this.app.workspace.trigger("file-open", file); // Iconize redraws its title icon on file-open
     this.refreshViews();
     this.decorateAll();
+    this.app.workspace.updateOptions(); // refresh CM link icons
   }
 
   /* ── Iconize integration ── */
@@ -819,15 +1008,37 @@ class TypefoldPlugin extends Plugin {
   /** draw an Iconize icon (any pack or emoji) into el; false if it couldn't */
   drawIconize(el, info) {
     const pl = this.iconizePlugin();
-    if (!pl || !info?.name) return false;
-    const k = info.name + "|" + (info.color || "");
-    const cached = SVG_CACHE.get(k);
-    if (cached != null) el.innerHTML = cached;
-    else {
-      try { el.empty(); pl.api.setIconForNode(info.name, el, info.color); SVG_CACHE.set(k, el.innerHTML); } catch (e) { return false; }
+    if (!info?.name) return false;
+    if (pl) {
+      const k = info.name + "|" + (info.color || "");
+      const cached = SVG_CACHE.get(k);
+      if (cached) { el.innerHTML = cached; el.addClass("ot-iconize"); return true; }
+      try {
+        el.empty();
+        pl.api.setIconForNode(info.name, el, info.color);
+        if (el.firstChild || el.textContent) {
+          SVG_CACHE.set(k, el.innerHTML);
+          el.addClass("ot-iconize");
+          return true;
+        }
+      } catch (e) {}
     }
-    el.addClass("ot-iconize");
-    return !!el.firstChild || !!el.textContent;
+    const luc = TypefoldPlugin.iconizeToLucide(info.name);
+    if (luc) {
+      el.empty();
+      obsidianSetIcon(el, luc);
+      if (el.firstChild) {
+        if (info.color && !String(info.color).startsWith("var(")) el.style.color = info.color;
+        el.addClass("ot-iconize");
+        return true;
+      }
+    }
+    if (/\p{Extended_Pictographic}/u.test(info.name) && !/^[\w-]+$/.test(info.name)) {
+      el.empty();
+      el.createSpan({ cls: "ot-emoji", text: info.name });
+      return true;
+    }
+    return false;
   }
   static lucideToIconize(id) { return "Li" + id.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(""); }
   static iconizeToLucide(name) {
@@ -837,10 +1048,12 @@ class TypefoldPlugin extends Plugin {
   async writeIconize(path, lucideIcon, color) {
     const pl = this.iconizePlugin();
     if (!pl || !path) return;
+    if (isImageIcon(lucideIcon)) lucideIcon = null;
     try {
       if (!lucideIcon) { pl.removeFolderIcon?.(path); delete pl.data[path]; }
       else {
-        const name = /^[A-Z]/.test(lucideIcon) ? lucideIcon : TypefoldPlugin.lucideToIconize(lucideIcon);
+        const isEmoji = /\p{Extended_Pictographic}/u.test(lucideIcon) && !/^[\w-]+$/.test(lucideIcon);
+        const name = isEmoji || /^[A-Z]/.test(lucideIcon) ? lucideIcon : TypefoldPlugin.lucideToIconize(lucideIcon);
         const realColor = color && !String(color).startsWith("var(") ? color : null;
         pl.data[path] = realColor ? { iconName: name, iconColor: realColor } : name;
       }
@@ -879,7 +1092,7 @@ class TypefoldPlugin extends Plugin {
     const fnFolder = this.folderOfFolderNote(file);
     if (fnFolder) return this.quietReveal(view, fnFolder.path);
     if (view.selected && this.filesFor(view.selected).includes(file)) { // already in the list: just open its folder in the tree
-      if (this.expandTo(file.parent?.path)) { this.saveData(this.settings); view.render(); }
+      if (this.expandTo(file.parent?.path)) { this.saveSettingsDeferred(); view.render(); }
       return view.markActive();
     }
     if (file.parent) this.quietReveal(view, file.parent.path, file);
@@ -896,18 +1109,20 @@ class TypefoldPlugin extends Plugin {
     return path === this.typeRoot(best) ? best : this.folderKey(best, path);
   }
 
-  /** expand the tree down to (and including) a folder; returns true if anything changed */
-  /** “One folder open at a time”: close every open type/folder except this one and the folders above it */
+  /** “One folder open at a time”: close every open type/folder except this one and the folders above it; returns true if anything changed */
   collapseOthers(typeKey, path) {
-    if (!this.settings.oneFolderOpen) return;
+    if (!this.settings.oneFolderOpen) return false;
     const ex = this.settings.expanded || {};
+    let changed = false;
     for (const k of Object.keys(ex)) {
       if (k.includes(":") && !k.startsWith("fold:")) continue; // tags, archive, … aren't folders
       if (k === typeKey) continue;
       const fk = this.parseFolderKey(k);
       if (fk && fk.type === typeKey && path && (path === fk.path || path.startsWith(fk.path + "/"))) continue;
       delete ex[k];
+      changed = true;
     }
+    return changed;
   }
 
   expandTo(path) {
@@ -919,8 +1134,7 @@ class TypefoldPlugin extends Plugin {
     }
     if (!best) return false;
     const root = this.typeRoot(best);
-    this.collapseOthers(best, path);
-    let changed = false;
+    let changed = this.collapseOthers(best, path);
     const open = (k) => { if (!this.settings.expanded[k]) { this.settings.expanded[k] = true; changed = true; } };
     open(best);
     let cur = path;
@@ -943,18 +1157,19 @@ class TypefoldPlugin extends Plugin {
     const root = this.typeRoot(best);
     const key = path === root ? best : this.folderKey(best, path);
     if (view.selected === key) return view.markActive();
-    this.collapseOthers(best, path);
-    this.settings.expanded[best] = true;
+    let expChanged = this.collapseOthers(best, path);
+    const open = (k) => { if (!this.settings.expanded[k]) { this.settings.expanded[k] = true; expChanged = true; } };
+    open(best);
     let cur = path;
     while (cur.includes("/") && cur !== root) {
       cur = cur.split("/").slice(0, -1).join("/");
-      if (cur && cur !== root && (!root || cur.startsWith(root))) this.settings.expanded[this.folderKey(best, cur)] = true;
+      if (cur && cur !== root && (!root || cur.startsWith(root))) open(this.folderKey(best, cur));
     }
-    if (file) this.expandTo(path);
+    if (file && this.expandTo(path)) expChanged = true;
     this._revealing = true;
-    view.select(key, { noOpen: true });
+    view.select(key, { noOpen: true, expChanged });
     this._revealing = false;
-    this.saveData(this.settings);
+    this.saveSettingsDeferred();
     if (file) setTimeout(() => view.contentEl.querySelectorAll(`[data-path="${CSS.escape(file.path)}"]`).forEach((el) => el.scrollIntoView({ block: "nearest" })), 30);
   }
 
@@ -1018,11 +1233,11 @@ class TypefoldPlugin extends Plugin {
     document.body.toggleClass("ot-theme", this.settings.themeTweaks);
     document.body.toggleClass("ot-hide-props", !this.propsVisible);
     const s = this.settings;
-    for (const [cls, on] of [["ot-no-chips", !s.showNoteChips], ["ot-no-page-icons", !s.showPageIcons], ["ot-no-status", !s.showStatusBar],
+    for (const [cls, on] of [["ot-no-chips", !s.showNoteChips], ["ot-no-page-icons", !s.showPageIcons],
       ["ot-no-ribbon", !s.showRibbon], ["ot-no-navfoot", !s.showNavFooter], ["ot-no-navtop", !s.showNavTop],
       ["ot-hide-iz-typepages", !!s.hideIconizeOnTypePages],
       ["ot-tab-aliases", this.tabAliasMode() !== "off"],
-      ["ot-banner-full", s.bannerWidth !== "inset"],
+      ["ot-banner-full", s.bannerWidth === "full"],
       ["ot-crumbs-header", s.showBreadcrumb !== false && s.breadcrumbPlace !== "title"],
       ["ot-home-no-greeting", !s.homeGreeting], ["ot-home-no-types", !s.homeTypes], ["ot-home-no-pinned", !s.homePinned], ["ot-home-no-recent", !s.homeRecent]])
       document.body.toggleClass(cls, !!on);
@@ -1031,7 +1246,6 @@ class TypefoldPlugin extends Plugin {
   toggleProps() {
     this.propsVisible = !this.propsVisible;
     this.applyBodyClasses();
-    this.updateStatus();
   }
 
   /* ── type data ── */
@@ -1054,7 +1268,7 @@ class TypefoldPlugin extends Plugin {
   colorFor(key) {
     const fk = this.parseFolderKey(key);
     if (fk) return this.settings.types[key]?.color || this.colorFor(fk.type);
-    if (key?.startsWith("tag:")) return this.settings.types[key]?.color || "#8E8E93";
+    if (key?.startsWith("tag:")) return this.propChipColor("tags", key.slice(4)) || this.settings.types[key]?.color || "#8E8E93";
     const c = this.settings.types[key];
     if (c?.color) return c.color;
     const sp = this.special(key);
@@ -1071,35 +1285,78 @@ class TypefoldPlugin extends Plugin {
     return this.settings.types[key]?.label || this.index.get(key)?.label || key;
   }
 
+  compileTypeRules() {
+    const reg = Object.entries(this.settings.types).filter(([k, c]) => c.registered && !k.includes(":"));
+    return reg.map(([key, c]) => ({
+      key,
+      label: c.label || key,
+      labelLow: (c.label || key).toLowerCase(),
+      keyLow: key.toLowerCase(),
+      folders: this.typeFolders(key).map((f) => ({ prefix: f + "/", depth: f.split("/").length })),
+    }));
+  }
+
+  matchFileTypes(file, rules) {
+    let fmVals = null;
+    const hits = [];
+    for (const r of rules) {
+      let depth = -1;
+      for (const fo of r.folders) {
+        if (file.path.startsWith(fo.prefix) && fo.depth > depth) depth = fo.depth;
+      }
+      if (depth < 0) {
+        if (fmVals === null) fmVals = typeValues(this.app.metadataCache.getFileCache(file)?.frontmatter?.[this.prop]).map((v) => v.toLowerCase());
+        if (fmVals.includes(r.labelLow) || fmVals.includes(r.keyLow)) depth = 0;
+      }
+      if (depth >= 0) hits.push({ key: r.key, depth });
+    }
+    if (hits.length > 1) hits.sort((a, b) => b.depth - a.depth);
+    return hits.map((x) => x.key);
+  }
+
+  /** Fast fingerprint of header-relevant note metadata (frontmatter + tags); ignores body edits */
+  noteHeaderFp(file) {
+    if (!file) return "";
+    const cache = this.app.metadataCache.getFileCache(file);
+    const fm = cache?.frontmatter;
+    let fp = file.basename;
+    if (fm) {
+      for (const k of Object.keys(fm)) {
+        if (k === "position") continue;
+        const v = fm[k];
+        fp += "\u001f" + k + "=" + (Array.isArray(v) ? v.join("\u001e") : String(v ?? ""));
+      }
+    }
+    const tags = cache ? getAllTags(cache) : null;
+    if (tags?.length) fp += "\u001d#" + tags.join(",");
+    return fp;
+  }
+
+  noteTagsFp(file) {
+    if (!file) return "";
+    const cache = this.app.metadataCache.getFileCache(file);
+    const tags = cache ? getAllTags(cache) : null;
+    return tags?.length ? tags.join(",") : "";
+  }
+
   rebuild() {
     this.bumpDeco();
     // A note belongs to every registered type whose folder contains it (nested folders → several types).
     // Optionally a type also matches notes whose `type` property equals its name (matchProperty).
-    const index = new Map(), fileTypes = new Map();
-    const reg = Object.entries(this.settings.types).filter(([k, c]) => c.registered && !k.includes(":"));
-    for (const [key, c] of reg) index.set(key, { label: c.label || key, files: [] });
+    const index = new Map(), fileType = new Map(), fileTypes = new Map();
+    const rules = this.compileTypeRules();
+    for (const r of rules) index.set(r.key, { label: r.label, files: [] });
+    const metaFp = (this._metaFp = new Map());
+    const tagsFp = (this._tagsFp = new Map());
     for (const file of this.app.vault.getMarkdownFiles()) {
-      let fmVals = null;
-      for (const [key, c] of reg) {
-        let depth = -1;
-        for (const f of this.typeFolders(key)) {
-          if (file.path.startsWith(f + "/")) depth = Math.max(depth, f.split("/").length);
-        }
-        if (depth < 0 && c.matchProperty) {
-          fmVals ||= typeValues(this.app.metadataCache.getFileCache(file)?.frontmatter?.[this.prop]).map((v) => v.toLowerCase());
-          if (fmVals.includes((c.label || key).toLowerCase())) depth = 0;
-        }
-        if (depth < 0) continue;
-        index.get(key).files.push(file);
-        if (!fileTypes.has(file.path)) fileTypes.set(file.path, []);
-        fileTypes.get(file.path).push({ key, depth });
+      const matched = this.matchFileTypes(file, rules);
+      if (matched.length) {
+        fileType.set(file.path, matched[0]);
+        fileTypes.set(file.path, matched);
+        for (const k of matched) index.get(k).files.push(file);
       }
-    }
-    const fileType = new Map();
-    for (const [path, list] of fileTypes) {
-      list.sort((a, b) => b.depth - a.depth);
-      fileType.set(path, list[0].key);
-      fileTypes.set(path, list.map((x) => x.key));
+      metaFp.set(file.path, this.noteHeaderFp(file));
+      tagsFp.set(file.path, this.noteTagsFp(file));
     }
     this.index = index;
     this.fileType = fileType;
@@ -1113,15 +1370,314 @@ class TypefoldPlugin extends Plugin {
     if (sig !== this._typeSig) { this._typeSig = sig; this.app.workspace.updateOptions(); } // refresh CM link icons
   }
 
-  /** a note's content/metadata changed: no need to re-index folders, just refresh what shows it */
+  /** Incremental refresh when metadataCache changes: avoids full vault rebuild & DOM teardown on plain body edits */
   softRefresh() {
+    const dirty = this._dirtyFiles ? [...this._dirtyFiles] : [];
+    this._dirtyFiles?.clear();
+    if (!dirty.length || !this.index || !this.fileTypes) {
+      this.bumpDeco();
+      this._tagIndex = null; this.backlinkCache = null; this._revLinks = null; this._linkInfo = new Map(); this._nearestFolderIcon = null;
+      return this.rebuild();
+    }
+    this.backlinkCache = null;
+    this._revLinks = null;
+    const rules = this.compileTypeRules();
+    const metaFp = (this._metaFp ||= new Map());
+    const tagsFp = (this._tagsFp ||= new Map());
+    let typesChanged = false;
+    let tagsChanged = false;
+    const metaDirtyPaths = new Set();
+
+    for (const file of dirty) {
+      if (!file || file.extension !== "md") continue;
+      const nextTypes = this.matchFileTypes(file, rules);
+      const prevTypes = this.fileTypes.get(file.path) || [];
+      if (nextTypes.length !== prevTypes.length || nextTypes.some((k, i) => k !== prevTypes[i])) {
+        typesChanged = true;
+      }
+      const ntf = this.noteTagsFp(file);
+      if (tagsFp.get(file.path) !== ntf) {
+        tagsFp.set(file.path, ntf);
+        tagsChanged = true;
+      }
+      const nmf = this.noteHeaderFp(file);
+      if (metaFp.get(file.path) !== nmf) {
+        metaFp.set(file.path, nmf);
+        metaDirtyPaths.add(file.path);
+      }
+    }
+
+    if (typesChanged) return this.rebuild();
+
+    if (tagsChanged) {
+      this._tagIndex = null;
+      for (const leaf of this.app.workspace.getLeavesOfType(TAG_VIEW)) {
+        if (leaf.view?.containerEl?.isShown?.() === false) { if (leaf.view) leaf.view._stale = true; }
+        else leaf.view?.render?.();
+      }
+    }
+    if (metaDirtyPaths.size) {
+      this._propValCache = null;
+      this._linkInfo = new Map();
+      this.app.workspace.getLeavesOfType("markdown").forEach((leaf) => {
+        if (leaf.view instanceof MarkdownView && leaf.view.file && metaDirtyPaths.has(leaf.view.file.path)
+          && leaf.view.containerEl.isShown?.() !== false) {
+          this.decorate(leaf.view);
+        }
+      });
+    }
+    if (tagsChanged || !this.settings.listClosed) {
+      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+        if (!(leaf.view instanceof TypefoldView)) continue;
+        const needNav = tagsChanged && (this.settings.expanded?.["file:tags"] || leaf.view.selected === "file:tags" || leaf.view.selected?.startsWith("tag:"));
+        if (needNav || !this.settings.listClosed) leaf.view.render();
+      }
+    }
+  }
+
+  isTypeProp(name) { return String(name || "").toLowerCase() === this.prop.toLowerCase(); }
+  isCssClassProp(name) { const l = String(name || "").toLowerCase(); return l === "cssclasses" || l === "cssclass"; }
+  isHiddenProp(name) { return this.isTypeProp(name) || (this.settings.enableNoteStyle !== false && this.isCssClassProp(name)); }
+
+  noteWidthOpts() {
+    const list = this.settings.noteWidthOptions;
+    return Array.isArray(list) && list.length ? list : DEFAULT_SETTINGS.noteWidthOptions;
+  }
+  noteFontOpts() {
+    const list = this.settings.noteFontOptions;
+    return Array.isArray(list) && list.length ? list : DEFAULT_SETTINGS.noteFontOptions;
+  }
+  noteCssClasses(file) {
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || {};
+    const raw = fm.cssclasses ?? fm.cssclass;
+    if (Array.isArray(raw)) return raw.map((x) => String(x ?? "").trim()).filter(Boolean);
+    if (typeof raw === "string") return raw.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+    return [];
+  }
+  activeStyleOption(file, opts) {
+    const cur = new Set(this.noteCssClasses(file));
+    return opts.find((o) => o.cls && cur.has(o.cls)) || opts.find((o) => !o.cls) || opts[0];
+  }
+  async setNoteStyleClass(file, groupOpts, targetCls) {
+    if (!file) return;
+    const groupSet = new Set(groupOpts.map((o) => (o.cls || "").trim()).filter(Boolean));
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      const raw = fm.cssclasses ?? fm.cssclass;
+      let cur = Array.isArray(raw) ? raw.map((x) => String(x ?? "").trim()).filter(Boolean)
+        : typeof raw === "string" ? raw.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean) : [];
+      cur = cur.filter((c) => !groupSet.has(c));
+      const add = (targetCls || "").trim();
+      if (add && !cur.includes(add)) cur.push(add);
+      delete fm.cssclass;
+      if (cur.length) fm.cssclasses = cur;
+      else delete fm.cssclasses;
+    });
     this.bumpDeco();
-    this._tagIndex = null; this.backlinkCache = null; this._linkInfo = new Map();
-    if (Object.values(this.settings.types).some((c) => c.matchProperty)) return this.rebuild();
-    this.refreshViews();
-    const active = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (active) this.decorate(active);
-    this.updateStatus();
+    this.decorateAll();
+    window.setTimeout(() => { this.bumpDeco(); this.decorateAll(); }, 100);
+  }
+  closeNoteStylePopover() {
+    if (!this._stylePop) return;
+    this._stylePop.cleanup();
+    this._stylePop = null;
+  }
+  openNoteStylePopover(anchorEl, file) {
+    if (this._stylePop?.anchor === anchorEl) { this.closeNoteStylePopover(); return; }
+    this.closeNoteStylePopover();
+    this.closeTypePopover?.();
+    const pop = document.body.createDiv("ot-style-popover");
+    for (const t of ["mousedown", "click", "keydown"]) pop.addEventListener(t, (e) => e.stopPropagation());
+    const fOpts = this.noteFontOpts(), wOpts = this.noteWidthOpts();
+    let curFont = this.activeStyleOption(file, fOpts)?.cls || "";
+    let curWidth = this.activeStyleOption(file, wOpts)?.cls || "";
+
+    const render = () => {
+      pop.empty();
+      if (fOpts.length) {
+        pop.createDiv({ cls: "ot-type-pop-head", text: "Font" });
+        const fGrid = pop.createDiv("ot-style-font-grid");
+        for (const o of fOpts) {
+          const active = (o.cls || "") === curFont;
+          const btn = fGrid.createDiv("ot-style-font-btn" + (active ? " is-active" : ""));
+          const sample = btn.createDiv({ cls: "ot-style-font-sample", text: "Ag" });
+          const c = (o.cls || "").toLowerCase();
+          if (c.includes("serif")) sample.style.fontFamily = '"Georgia", "KoPubWorldBatang", serif';
+          else if (c.includes("mono")) sample.style.fontFamily = '"Monoplex KR", var(--font-monospace), monospace';
+          else if (c.includes("hand")) sample.style.fontFamily = '"Griun Myoeun Heullim", cursive';
+          btn.createDiv({ cls: "ot-style-font-label", text: o.label });
+          btn.onclick = async () => {
+            curFont = o.cls || "";
+            render();
+            await this.setNoteStyleClass(file, fOpts, curFont);
+          };
+        }
+      }
+      if (wOpts.length) {
+        pop.createDiv({ cls: "ot-type-pop-head", text: "Note width" });
+        const wSeg = pop.createDiv("ot-style-width-seg");
+        for (const o of wOpts) {
+          const active = (o.cls || "") === curWidth;
+          const btn = wSeg.createDiv({ cls: "ot-style-width-btn" + (active ? " is-active" : ""), text: o.label });
+          btn.onclick = async () => {
+            curWidth = o.cls || "";
+            render();
+            await this.setNoteStyleClass(file, wOpts, curWidth);
+          };
+        }
+      }
+    };
+    render();
+
+    const r = anchorEl.getBoundingClientRect();
+    const pw = 256;
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - pw - 8));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${r.bottom + 6}px`;
+    window.requestAnimationFrame(() => {
+      if (!pop.isConnected) return;
+      const pr = pop.getBoundingClientRect();
+      if (pr.bottom > window.innerHeight - 8) pop.style.top = `${Math.max(8, r.top - pr.height - 6)}px`;
+    });
+
+    const onDown = (e) => {
+      if (pop.contains(e.target) || anchorEl.contains(e.target)) return;
+      this.closeNoteStylePopover();
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); this.closeNoteStylePopover(); } };
+    const leafRef = this.app.workspace.on("active-leaf-change", () => this.closeNoteStylePopover());
+    window.setTimeout(() => {
+      document.addEventListener("mousedown", onDown, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
+    this._stylePop = {
+      anchor: anchorEl,
+      el: pop,
+      cleanup: () => {
+        document.removeEventListener("mousedown", onDown, true);
+        document.removeEventListener("keydown", onKey, true);
+        this.app.workspace.offref(leafRef);
+        pop.remove();
+      },
+    };
+  }
+
+  /** registered type keys whose folder contains this file */
+  folderTypesOf(file) {
+    const out = [];
+    if (!file) return out;
+    for (const [key, c] of Object.entries(this.settings.types)) {
+      if (!c.registered || key.includes(":")) continue;
+      for (const f of this.typeFolders(key)) {
+        if (file.path.startsWith(f + "/")) { out.push(key); break; }
+      }
+    }
+    return out;
+  }
+
+  /** toggle a registered type on/off in the note's `type` frontmatter property (supports multi-select) */
+  async toggleFileType(file, key) {
+    if (!file) return false;
+    const folderKeys = this.folderTypesOf(file);
+    if (folderKeys.includes(key)) {
+      new Notice(`“${this.labelFor(key)}” comes from this note's folder.`);
+      return false;
+    }
+    const label = this.labelFor(key);
+    const targets = new Set([key.toLowerCase(), label.toLowerCase()]);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      const existingKey = Object.keys(fm).find((k) => this.isTypeProp(k)) || this.prop;
+      const cur = typeValues(fm[existingKey]);
+      const has = cur.some((v) => targets.has(v.toLowerCase()));
+      let next;
+      if (has) {
+        next = cur.filter((v) => !targets.has(v.toLowerCase()));
+      } else {
+        const base = cur.length ? [...cur] : folderKeys.map((k) => this.labelFor(k));
+        const seen = new Set(base.map((v) => v.toLowerCase()));
+        if (!seen.has(label.toLowerCase())) base.push(label);
+        next = base;
+      }
+      if (!next.length) delete fm[existingKey];
+      else fm[existingKey] = next.length === 1 ? next[0] : next;
+    });
+    this.rebuild();
+    window.setTimeout(() => this.rebuild(), 120);
+    return true;
+  }
+
+  closeTypePopover() {
+    if (!this._typePop) return;
+    this._typePop.cleanup();
+    this._typePop = null;
+  }
+
+  /** multi-select toggle popover for choosing a note's types from the bar under the title */
+  openTypePopover(anchorEl, file) {
+    if (this._typePop?.anchor === anchorEl) { this.closeTypePopover(); return; }
+    this.closeTypePopover();
+    const pop = document.body.createDiv("ot-type-popover");
+    for (const t of ["mousedown", "click", "keydown"]) pop.addEventListener(t, (e) => e.stopPropagation());
+    pop.createDiv({ cls: "ot-type-pop-head", text: "Types" });
+    const list = pop.createDiv("ot-type-pop-list");
+    const types = this.visibleTypes({ all: true });
+    const folderSet = new Set(this.folderTypesOf(file));
+    const activeSet = new Set(this.typesOfFile(file));
+
+    const renderRows = () => {
+      list.empty();
+      for (const t of types) {
+        const isFolder = folderSet.has(t.key);
+        const isOn = isFolder || activeSet.has(t.key);
+        const row = list.createDiv("ot-type-opt" + (isOn ? " is-on" : "") + (isFolder ? " is-locked" : ""));
+        row.style.setProperty("--ot-color", this.colorFor(t.key));
+        paintIcon(row.createSpan("ot-icon"), this.iconFor(t.key), this.colorFor(t.key));
+        row.createSpan({ cls: "ot-type-opt-label", text: t.label });
+        if (isFolder) row.createSpan({ cls: "ot-type-opt-from", text: "Folder" });
+        const sw = row.createDiv("ot-type-switch" + (isOn ? " is-on" : ""));
+        sw.createDiv("ot-type-switch-knob");
+        row.onclick = async () => {
+          if (isFolder) { new Notice(`“${t.label}” comes from this note's folder.`); return; }
+          if (activeSet.has(t.key)) activeSet.delete(t.key);
+          else activeSet.add(t.key);
+          renderRows();
+          await this.toggleFileType(file, t.key);
+        };
+      }
+      if (!types.length) list.createDiv({ cls: "ot-empty", text: "No object types yet." });
+    };
+    renderRows();
+
+    const r = anchorEl.getBoundingClientRect();
+    const pw = 224;
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - pw - 8));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${r.bottom + 6}px`;
+    window.requestAnimationFrame(() => {
+      if (!pop.isConnected) return;
+      const pr = pop.getBoundingClientRect();
+      if (pr.bottom > window.innerHeight - 8) pop.style.top = `${Math.max(8, r.top - pr.height - 6)}px`;
+    });
+
+    const onDown = (e) => {
+      if (pop.contains(e.target) || anchorEl.contains(e.target)) return;
+      this.closeTypePopover();
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); this.closeTypePopover(); } };
+    const leafRef = this.app.workspace.on("active-leaf-change", () => this.closeTypePopover());
+    window.setTimeout(() => {
+      document.addEventListener("mousedown", onDown, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
+    this._typePop = {
+      anchor: anchorEl,
+      el: pop,
+      cleanup: () => {
+        document.removeEventListener("mousedown", onDown, true);
+        document.removeEventListener("keydown", onKey, true);
+        this.app.workspace.offref(leafRef);
+        pop.remove();
+      },
+    };
   }
 
   /** types listed under "Files" instead of "Object Types" (e.g. Templates) */
@@ -1159,7 +1715,7 @@ class TypefoldPlugin extends Plugin {
   filesFor(key) {
     if (key === "smart:archive") return this.archivedFiles();
     const out = this._filesFor(key).filter((f) => !this.isArchived(f.path));
-    return key.startsWith("file:") || key === "smart:recent" ? out : out.filter((f) => !this.isFolderNote(f));
+    return key.startsWith("file:") || key.startsWith("tag:") || key === "smart:recent" ? out : out.filter((f) => !this.isFolderNote(f));
   }
 
   /** tag (without #) → notes, including notes of child tags */
@@ -1230,10 +1786,13 @@ class TypefoldPlugin extends Plugin {
   /** PDFs, canvases, bases and images inside these folders (types only index notes, but the list should show them too) */
   nonNoteFiles(folders) {
     if (!folders.length) return [];
-    const show = ["canvas", "base", ...DOC_EXT, ...IMG_EXT];
-    const bases = normalizePath(this.settings.basesFolder || "Typefold") + "/";
-    return this.app.vault.getFiles().filter((f) => show.includes(f.extension.toLowerCase())
-      && !f.path.startsWith(bases) && folders.some((d) => f.path.startsWith(d + "/")));
+    if (!this._nonNotes) {
+      const show = new Set(["canvas", "base", ...DOC_EXT, ...IMG_EXT]);
+      const bases = normalizePath(this.settings.basesFolder || "Typefold") + "/";
+      this._nonNotes = this.app.vault.getFiles().filter((f) => show.has(f.extension.toLowerCase()) && !f.path.startsWith(bases));
+    }
+    const prefixes = folders.map((d) => d + "/");
+    return this._nonNotes.filter((f) => prefixes.some((p) => f.path.startsWith(p)));
   }
 
   /* ── object types: create / assign ── */
@@ -1351,6 +1910,71 @@ class TypefoldPlugin extends Plugin {
     return await this.app.vault.create(normalizePath(`${dir ? dir + "/" : ""}${name}.md`), content);
   }
 
+  /** whether a file can be turned into a folder note (creates a matching folder and moves the note into it) */
+  canMakeFolderNoteForFile(file) {
+    const st = this.fnSettings();
+    if (!st.enabled || !file || !file.extension || !st.types.includes(file.extension)) return false;
+    if (this.isFolderNote(file) || this.typePageKey(file)) return false;
+    return true;
+  }
+
+  /** create a folder for an existing note and move the note into it as that folder's folder note */
+  async makeFolderNoteForFile(file) {
+    const st = this.fnSettings();
+    if (!st.enabled) { new Notice("Enable Folder notes to create folder notes."); return null; }
+    if (!file || !file.extension || !st.types.includes(file.extension)) return null;
+    if (this.isFolderNote(file)) { new Notice(`“${file.basename}” is already a folder note.`); return file; }
+    if (this.typePageKey(file)) { new Notice("Type pages cannot be converted to folder notes."); return null; }
+    const parentDir = file.parent && !file.parent.isRoot() ? file.parent.path : "";
+    const folderPath = normalizePath(parentDir ? `${parentDir}/${file.basename}` : file.basename);
+    const existingAtFolder = this.app.vault.getAbstractFileByPath(folderPath);
+    if (existingAtFolder && !(existingAtFolder instanceof TFolder)) {
+      new Notice(`A file named “${file.basename}” already exists.`);
+      return null;
+    }
+    const existingNote = existingAtFolder instanceof TFolder ? this.folderNoteOf(folderPath) : null;
+    if (existingNote && existingNote !== file) {
+      new Notice(`“${file.basename}” already has a folder note.`);
+      return null;
+    }
+    const noteName = st.name.replace("{{folder_name}}", file.basename);
+    const destDir = st.location === "parentFolder" ? parentDir : folderPath;
+    const destPath = normalizePath(`${destDir ? destDir + "/" : ""}${noteName}.${file.extension}`);
+    if (destPath !== file.path && this.app.vault.getAbstractFileByPath(destPath)) {
+      new Notice(`“${destPath}” already exists.`);
+      return null;
+    }
+    (this._creatingTypeFolders ||= new Set()).add(folderPath);
+    try {
+      await this.ensureFolder(folderPath);
+      if (destPath !== file.path) await this.app.fileManager.renameFile(file, destPath);
+    } finally {
+      window.setTimeout(() => this._creatingTypeFolders?.delete(folderPath), 1500);
+    }
+    this.clearCaches();
+    this.rebuild();
+    this.bumpDeco();
+    this.decorateAll();
+    if (this.app.workspace.getActiveFile() !== file) await this.app.workspace.getLeaf(false).openFile(file);
+    this.autoReveal(file);
+    new Notice(`“${file.basename}” is now a folder note.`);
+    return file;
+  }
+
+  /** create a folder note for an existing folder and open it */
+  async createAndOpenFolderNote(folderPath, typeKey = null) {
+    const st = this.fnSettings();
+    if (!st.enabled || !folderPath) return null;
+    const note = await this.ensureFolderNote(folderPath, typeKey ? this.labelFor(typeKey) : null);
+    if (!note) return null;
+    this.clearCaches();
+    this.rebuild();
+    await this.app.workspace.getLeaf(false).openFile(note);
+    this.bumpDeco();
+    this.decorateAll();
+    return note;
+  }
+
   async ensureFolderNotesUnder(folder, typeLabel, skipRoot = false) {
     const root = this.app.vault.getAbstractFileByPath(normalizePath(folder));
     if (!(root instanceof TFolder)) return;
@@ -1401,10 +2025,17 @@ class TypefoldPlugin extends Plugin {
 
   /** custom icon / colour for a folder path, whichever type's tree it was set in */
   folderStyle(path) {
-    for (const [k, c] of Object.entries(this.settings.types)) {
-      if (k.startsWith("fold:") && k.endsWith("::" + path) && (c.icon || c.color)) return c;
+    if (!path) return null;
+    if (!this._folderStyles) {
+      const m = new Map();
+      for (const [k, c] of Object.entries(this.settings.types)) {
+        if (!k.startsWith("fold:") || (!c.icon && !c.color)) continue;
+        const i = k.indexOf("::");
+        if (i >= 0) m.set(k.slice(i + 2), c);
+      }
+      this._folderStyles = m;
     }
-    return null;
+    return this._folderStyles.get(path) || null;
   }
 
   /* ── type pages: a note per type, styled like folder notes ── */
@@ -1427,7 +2058,7 @@ class TypefoldPlugin extends Plugin {
   }
 
   /* ── Folder Notes plugin integration ── */
-  clearCaches() { this._fn = new Map(); this._fnSt = null; this._coll = new Map(); this._linkInfo = new Map(); this._tagIndex = null; this.backlinkCache = null; }
+  clearCaches() { this._fn = new Map(); this._fnSt = null; this._coll = new Map(); this._nonNotes = null; this._linkInfo = new Map(); this._tagIndex = null; this.backlinkCache = null; this._revLinks = null; this._folderStyles = null; this._nearestFolderIcon = null; this._propValCache = null; }
 
   fnSettings() {
     if (this._fnSt) return this._fnSt;
@@ -1558,13 +2189,25 @@ class TypefoldPlugin extends Plugin {
   }
 
   backlinksOf(file) {
-    // scan sources for this one target (cheap) instead of building a map of every link in the vault
     const cache = (this.backlinkCache ||= new Map());
     if (cache.has(file.path)) return cache.get(file.path);
-    const rl = this.app.metadataCache.resolvedLinks;
+    if (!this._revLinks) {
+      const rev = new Map();
+      const rl = this.app.metadataCache.resolvedLinks;
+      for (const src in rl) {
+        const dests = rl[src];
+        for (const dest in dests) {
+          if (dest === src || !dests[dest]) continue;
+          let arr = rev.get(dest);
+          if (!arr) rev.set(dest, (arr = []));
+          arr.push(src);
+        }
+      }
+      this._revLinks = rev;
+    }
+    const srcs = this._revLinks.get(file.path) || [];
     const out = [];
-    for (const src in rl) {
-      if (src === file.path || !rl[src][file.path]) continue;
+    for (const src of srcs) {
       const f = this.app.vault.getAbstractFileByPath(src);
       if (f && f.extension === "md") out.push(f);
     }
@@ -1632,10 +2275,14 @@ class TypefoldPlugin extends Plugin {
     if (i >= 0) list.splice(i, 1);
     list.unshift(file.path);
     list.length = Math.min(list.length, 60);
-    (this._saveRecents ||= debounce(() => {
-      this.saveData(this.settings);
-      if (this.settings.showRecents) for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.render?.();
-    }, 1500, true))();
+    this.saveSettingsDeferred();
+    if (this.settings.showRecents && !this.settings.closedSections?.recents) {
+      (this._drawRecents ||= debounce(() => {
+        if (this.settings.showRecents && !this.settings.closedSections?.recents) {
+          for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.render?.();
+        }
+      }, 1500, true))();
+    }
   }
 
   /** once per version: the guide on a fresh install, what's new after an update */
@@ -1869,11 +2516,51 @@ class TypefoldPlugin extends Plugin {
     for (const p of this.settings.pinned) if (p.kind === "note" && p.id === oldPath) p.id = newPath;
     const ri = (this.settings.recentFiles || []).indexOf(oldPath);
     if (ri >= 0) this.settings.recentFiles[ri] = newPath;
-    for (const k of ["defaultBanners", "noteIcons", "bannerStyles", "tabAliasNotes"]) {
+    for (const k of ["defaultBanners", "hiddenBanners", "noteIcons", "parentIcons", "bannerStyles", "tabAliasNotes", "folderBoxOpenMap", "folderBoxExpanded", "folderBoxViewMap", "folderBoxPreviewMap", "folderBoxBoardGroup"]) {
       const m = this.settings[k];
       if (m && oldPath in m) { m[newPath] = m[oldPath]; delete m[oldPath]; }
     }
+    for (const mapKey of ["treeOrder", "listOrder"]) {
+      const om = this.settings[mapKey];
+      if (!om) continue;
+      for (const [k, arr] of Object.entries(om)) {
+        if (!Array.isArray(arr)) continue;
+        const idx = arr.indexOf(oldPath);
+        if (idx >= 0) arr[idx] = newPath;
+      }
+      if (mapKey === "treeOrder") {
+        for (const k of Object.keys(om)) {
+          if (k.startsWith("fold:") && k.endsWith("::" + oldPath)) {
+            const nk = k.slice(0, k.length - oldPath.length) + newPath;
+            om[nk] = om[k];
+            delete om[k];
+          }
+        }
+      }
+    }
     this.saveData(this.settings);
+  }
+
+  /** sort sidebar children (folders + files) by saved manual order for `containerKey`, preserving default order for unordered items */
+  sortByTreeOrder(containerKey, items, getPath) {
+    const order = this.settings.treeOrder?.[containerKey];
+    if (!Array.isArray(order) || !order.length) return items;
+    const rank = new Map(order.map((p, i) => [p, i]));
+    return items
+      .map((it, idx) => ({ it, idx, r: rank.has(getPath(it)) ? rank.get(getPath(it)) : Infinity }))
+      .sort((a, b) => (a.r - b.r) || (a.idx - b.idx))
+      .map((x) => x.it);
+  }
+  async saveTreeOrder(containerKey, paths) {
+    this.settings.treeOrder ||= {};
+    this.settings.treeOrder[containerKey] = [...paths];
+    await this.saveSettings(false);
+  }
+  async resetTreeOrder(containerKey) {
+    if (this.settings.treeOrder && containerKey in this.settings.treeOrder) {
+      delete this.settings.treeOrder[containerKey];
+      await this.saveSettings(false);
+    }
   }
 
   /* ── per-type / per-folder .base pages (Extended Base notion views) ── */
@@ -2130,7 +2817,7 @@ class TypefoldPlugin extends Plugin {
     return file;
   }
 
-  /* ── tabs: a note's first alias, faintly after the title (v7 · UT Austin SOP) ── */
+  /* ── tabs: a note's first alias, faintly after the title (v7 · Final report) ── */
   aliasOf(file) {
     const fm = file && this.app.metadataCache.getFileCache(file)?.frontmatter;
     const a = fm?.aliases ?? fm?.alias;
@@ -2150,13 +2837,20 @@ class TypefoldPlugin extends Plugin {
     return mode === "picked" ? own === true : own !== false;
   }
   updateTabAliases() {
+    const off = this.tabAliasMode() === "off";
+    if (off && this._tabAliasesCleared) return;
+    this._tabAliasesCleared = off;
     this.app.workspace.iterateAllLeaves((leaf) => {
       const el = leaf.tabHeaderInnerTitleEl;
       if (!el) return;
-      const f = leaf.view?.file;
-      const alias = this.showsTabAlias(f) ? this.aliasOf(f) : "";
-      if (alias && alias !== leaf.view?.file?.basename) el.dataset.otAlias = alias;
-      else delete el.dataset.otAlias;
+      const f = !off && leaf.view?.file;
+      const alias = f && this.showsTabAlias(f) ? this.aliasOf(f) : "";
+      const next = alias && alias !== f.basename ? alias : "";
+      if (next) {
+        if (el.dataset.otAlias !== next) el.dataset.otAlias = next;
+      } else if ("otAlias" in el.dataset) {
+        delete el.dataset.otAlias;
+      }
     });
   }
 
@@ -2193,13 +2887,44 @@ class TypefoldPlugin extends Plugin {
   /* ── views ── */
   /* ── property types (Obsidian keeps one type per property name, vault-wide) ── */
   propType(name) {
+    if (!name) return "text";
+    const low = String(name).toLowerCase();
+    if (low === "tags" || low === "tag") return "tags";
+    if (low === "aliases" || low === "alias") return "aliases";
     const m = this.app.metadataTypeManager;
-    try { return m?.getAssignedType?.(name) || m?.getPropertyInfo?.(name)?.type || m?.properties?.[String(name).toLowerCase()]?.type || "text"; }
-    catch (e) { return "text"; }
+    try {
+      return m?.getAssignedType?.(name)
+        || m?.getAssignedType?.(low)
+        || m?.getPropertyInfo?.(name)?.type
+        || m?.getPropertyInfo?.(low)?.type
+        || m?.properties?.[low]?.type
+        || m?.types?.[name]
+        || m?.types?.[low]
+        || "text";
+    } catch (e) { return "text"; }
+  }
+  resolvedPropType(name) {
+    if (!name) return "text";
+    const low = String(name).toLowerCase();
+    if (low === "tags" || low === "tag") return "tags";
+    if (low === "aliases" || low === "alias") return "aliases";
+    const m = this.app.metadataTypeManager;
+    try {
+      const assigned = m?.getAssignedType?.(name)
+        || m?.getAssignedType?.(low)
+        || m?.getPropertyInfo?.(name)?.type
+        || m?.getPropertyInfo?.(low)?.type
+        || m?.properties?.[low]?.type
+        || m?.types?.[name]
+        || m?.types?.[low];
+      if (assigned) return assigned;
+    } catch (e) {}
+    return this.inferPropType(name);
   }
   setPropType(name, type) {
     const m = this.app.metadataTypeManager;
     if (!name || !type || this.propType(name) === type) return;
+    this._propTypeIdx = null;
     try { m?.setType?.(name, type); } catch (e) { console.warn("Typefold: property type", name, e); }
   }
   /** the type most notes already use for this property (from their values); "text" when no note has it */
@@ -2277,9 +3002,29 @@ class TypefoldPlugin extends Plugin {
     this.app.workspace.revealLeaf(leaf);
   }
 
+  async openTagView(tag, newTab = false) {
+    tag = String(tag || "").replace(/^#/, "").trim();
+    if (!tag) return;
+    const leaf = this.app.workspace.getLeaf(newTab);
+    await leaf.setViewState({ type: TAG_VIEW, active: true, state: { tag } });
+    this.app.workspace.revealLeaf(leaf);
+    if (Platform.isPhone) this.app.workspace.leftSplit?.collapse?.();
+  }
+
   refreshViews(activeOnly = false) {
-    for (const leaf of this.app.workspace.getLeavesOfType(HOME_VIEW)) leaf.view?.render?.();
-    for (const h of this.homeEmbeds || []) h.render();
+    if (!activeOnly) {
+      for (const leaf of this.app.workspace.getLeavesOfType(HOME_VIEW)) {
+        if (leaf.view?.containerEl?.isShown?.() === false) { if (leaf.view) leaf.view._stale = true; continue; }
+        leaf.view?.render?.();
+      }
+      for (const leaf of this.app.workspace.getLeavesOfType(TAG_VIEW)) {
+        if (leaf.view?.containerEl?.isShown?.() === false) { if (leaf.view) leaf.view._stale = true; continue; }
+        leaf.view?.render?.();
+      }
+      for (const h of this.homeEmbeds || []) h.render();
+    } else {
+      for (const leaf of this.app.workspace.getLeavesOfType(HOME_VIEW)) { if (leaf.view) leaf.view._stale = true; }
+    }
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
       if (!(leaf.view instanceof TypefoldView)) continue;
       activeOnly ? leaf.view.markActive() : leaf.view.render();
@@ -2307,22 +3052,26 @@ class TypefoldPlugin extends Plugin {
     this.app.workspace.getLeavesOfType("markdown").forEach((leaf) => {
       if (leaf.view instanceof MarkdownView && leaf.view.containerEl.isShown?.() !== false) this.decorate(leaf.view);
     });
-    this.updateStatus();
   }
 
   bumpDeco() { this._decoVer = (this._decoVer || 0) + 1; }
   decorate(view) {
     const file = view.file;
     const root = view.contentEl;
-    // skip views whose note, settings and data haven't changed since they were last drawn
+    const mode = view.getMode?.() || "source";
+    const modeRoot = root.querySelector(mode === "preview" ? ".markdown-reading-view" : ".markdown-source-view") || root;
+    // skip views whose note, mode, settings and data haven't changed since they were last drawn
     // _otRun: a reloaded plugin redraws everything once, even notes the old instance drew
     this._otRun = this._otRun || Math.random().toString(36).slice(2);
-    const sig = file ? `${file.path}|${file.stat.mtime}|${this._decoVer || 0}|${this._otRun}` : "";
+    const sig = file ? `${file.path}|${this.noteHeaderFp(file)}|${mode}|${this._decoVer || 0}|${this._otRun}` : "";
     if (file && view._otSig === sig) {
       if (!view._otObj) return;
-      const titles = root.querySelectorAll(".inline-title").length;
-      if (root.querySelectorAll(".ot-note-chipsrow").length >= titles) return;
+      // skip only when the active mode's title still has its own header right after it
+      const title = modeRoot.querySelector(".inline-title");
+      const anchor = title?.parentElement?.classList.contains("iconize-inline-title-wrapper") ? title.parentElement : title;
+      if (anchor && anchor.nextElementSibling?.classList.contains("ot-note-chipsrow")) return;
     }
+    if (view._otRelTimer) { window.clearTimeout(view._otRelTimer); view._otRelTimer = null; }
     root.querySelectorAll(".ot-note-header, .ot-related").forEach((el) => el.remove());
     view.headerEl?.querySelectorAll(".ot-header-crumbs").forEach((el) => el.remove());
     view.headerEl?.querySelector(".view-header-title-container")?.removeClass("ot-crumbs-in-header");
@@ -2356,7 +3105,8 @@ class TypefoldPlugin extends Plugin {
     view.containerEl.toggleClass("ot-type-page", !!typePage);
     view._otObj = !!(typeKey || fnFolder || typePage);
     // the editor may not have drawn the title yet: try again on the next frames (a few times at most)
-    if (view._otObj && !root.querySelector(".inline-title")) {
+    const activeTitle = modeRoot.querySelector(".inline-title");
+    if (view._otObj && !activeTitle) {
       view._otSig = null;
       const n = (view._otTries || 0) + 1;
       view._otTries = n;
@@ -2365,62 +3115,105 @@ class TypefoldPlugin extends Plugin {
     }
     view._otTries = 0;
 
-    if (typeKey || fnFolder || typePage) {
-      root.querySelectorAll(".inline-title").forEach((title) => {
-        // layout: [banner] → [Iconize title icon] → title → [chips]
-        const header = createDiv("ot-note-header ot-note-chipsrow");
-        if (typePage) this.renderTypePageHeader(header, file, typePage, view);
-        else this.renderNoteHeader(header, file, typeKey, fnFolder, view);
-        const anchor = title.parentElement?.classList.contains("iconize-inline-title-wrapper") ? title.parentElement : title;
-        const banner = header.querySelector(":scope > .ot-banner");
-        let top = null;
-        if (banner) {
-          // a cover across the whole pane, Notion-style
-          top = createDiv("ot-note-header ot-note-top");
-          top.appendChild(banner);
-          const icon = anchor.previousElementSibling?.classList.contains("iconize-title-icon") ? anchor.previousElementSibling : null;
-          (icon || anchor).before(top);
-          if (this.settings.bannerWidth !== "inset") { this.fitCover(top); this.watchCover(view); }
+    if ((typeKey || fnFolder || typePage) && activeTitle) {
+      const title = activeTitle;
+      // layout: [banner] → [Iconize title icon] → title → [chips]
+      const header = createDiv("ot-note-header ot-note-chipsrow");
+      if (typePage) this.renderTypePageHeader(header, file, typePage, view);
+      else this.renderNoteHeader(header, file, typeKey, fnFolder, view);
+      const anchor = title.parentElement?.classList.contains("iconize-inline-title-wrapper") ? title.parentElement : title;
+      const banner = header.querySelector(":scope > .ot-banner");
+      let top = null;
+      if (banner) {
+        // a cover across the whole pane, Notion-style
+        top = createDiv("ot-note-header ot-note-top");
+        top.appendChild(banner);
+        const icon = anchor.previousElementSibling?.classList.contains("iconize-title-icon") ? anchor.previousElementSibling : null;
+        (icon || anchor).before(top);
+        if (this.settings.bannerWidth === "full") { this.fitCover(top); this.watchCover(view); }
+      }
+      view.containerEl.toggleClass("ot-has-banner", !!top);
+      anchor.after(header);
+      // icon / cover buttons stay next to the properties chip under the title
+      // the colour picked for this note's icon also colours Iconize's big icon above the title
+      const izColor = this.iconizeInfo(fnFolder ? fnFolder.path : file.path)?.color;
+      view.containerEl.toggleClass("ot-iz-colored", !!izColor);
+      if (izColor) view.containerEl.style.setProperty("--ot-title-icon-color", izColor);
+      else view.containerEl.style.removeProperty("--ot-title-icon-color");
+      // breadcrumb: right above the title (after the icon and the Add icon / Add cover row)
+      if (this.settings.showBreadcrumb !== false && this.settings.breadcrumbPlace === "title" && !typePage) {
+        const crumbs = this.renderBreadcrumb(file, typeKey, fnFolder);
+        if (crumbs) anchor.before(crumbs);
+      }
+      const izPlugin = this.iconizePlugin();
+      const izDrawsTitle = !!(izPlugin && izPlugin.data?.settings?.iconInTitleEnabled !== false);
+      const hasIzTitle = !!anchor.previousElementSibling?.classList.contains("iconize-title-icon")
+        && !(typePage && this.settings.hideIconizeOnTypePages);
+      const fIcon = fnFolder ? this.folderStyle(fnFolder.path) : null;
+      const fIz = fnFolder ? this.iconizeInfo(fnFolder.path) : null;
+      const fileIz = this.iconizeInfo(file.path);
+      const fFallbackColor = fIcon?.color || (typeKey ? this.colorFor(typeKey) : NO_COLOR);
+      let ownRaw = null;
+      let borrowedIcon = false;
+      if (fnFolder) {
+        if (fIcon?.icon && isImageIcon(fIcon.icon)) ownRaw = { icon: fIcon.icon, color: fIcon.color };
+        else if (this.settings.noteIcons?.[file.path]) ownRaw = this.settings.noteIcons[file.path];
+        else if (fIcon?.icon) ownRaw = { icon: fIcon.icon, color: fIcon.color };
+        else if (fIz?.name) ownRaw = { iconize: fIz, color: fIz.color || fFallbackColor };
+        else if (!izDrawsTitle && !hasIzTitle && fileIz?.name) ownRaw = { iconize: fileIz, color: fileIz.color || fFallbackColor };
+      } else if (!typePage) {
+        const pIc = !this.settings.noteIcons?.[file.path] && !fileIz?.name ? this.resolvedParentIcon(file) : null;
+        if (pIc) borrowedIcon = true;
+        ownRaw = this.settings.noteIcons?.[file.path]
+          || pIc
+          || (!izDrawsTitle && !hasIzTitle && fileIz?.name ? { iconize: fileIz, color: fileIz.color || NO_COLOR } : null);
+      }
+      const isImg = !!(ownRaw?.icon && isImageIcon(ownRaw.icon));
+      const own = ownRaw;
+      // Whenever Typefold renders its own page icon, hide any Iconize title icon so two icons can never appear together
+      view.containerEl.toggleClass("ot-hide-iz-icon", !!own);
+      if (own) {
+        const pi = createDiv("ot-note-header ot-page-icon" + (isImg ? " ot-page-icon-img" : ""));
+        const pColor = own.color && own.color !== NO_COLOR ? own.color : "var(--text-normal)";
+        pi.style.setProperty("--ot-color", pColor);
+        if (own.iconize) {
+          const izCol = own.color && own.color !== NO_COLOR && !String(own.color).startsWith("var(") ? own.color : own.iconize.color;
+          if (!this.drawIconize(pi, { name: own.iconize.name, color: izCol })) {
+            setIcon(pi, TypefoldPlugin.iconizeToLucide(own.iconize.name) || own.iconize.name, izCol);
+          }
+        } else {
+          setIcon(pi, own.icon, own.color && own.color !== NO_COLOR ? own.color : undefined);
         }
-        view.containerEl.toggleClass("ot-has-banner", !!top);
-        anchor.after(header);
-        // icon / cover buttons stay next to the properties chip under the title
-        // the colour picked for this note's icon also colours Iconize's big icon above the title
-        const izColor = this.iconizeInfo(fnFolder ? fnFolder.path : file.path)?.color;
-        view.containerEl.toggleClass("ot-iz-colored", !!izColor);
-        if (izColor) view.containerEl.style.setProperty("--ot-title-icon-color", izColor);
-        else view.containerEl.style.removeProperty("--ot-title-icon-color");
-        // breadcrumb: right above the title (after the icon and the Add icon / Add cover row)
-        if (this.settings.showBreadcrumb !== false && this.settings.breadcrumbPlace === "title" && !typePage) {
-          const crumbs = this.renderBreadcrumb(file, typeKey, fnFolder);
-          if (crumbs) anchor.before(crumbs);
+        if (isImg) {
+          pi.setAttr("aria-label", borrowedIcon ? "Right-click to change icon" : "Right-click to resize, reposition or change icon");
+          pi.oncontextmenu = (evt) => {
+            evt.preventDefault();
+            if (borrowedIcon) new NoteIconModal(this, file).open();
+            else this.pageIconMenu(evt, pi, file, fnFolder, typeKey, own.icon);
+          };
         }
-        const own = !anchor.previousElementSibling?.classList.contains("iconize-title-icon") && this.settings.noteIcons?.[file.path];
-        if (own) {
-          const pi = createDiv("ot-note-header ot-page-icon");
-          pi.style.setProperty("--ot-color", own.color && own.color !== NO_COLOR ? own.color : "var(--text-normal)");
-          setIcon(pi, own.icon);
-          anchor.before(pi);
-        }
-      });
+        anchor.before(pi);
+      }
     }
     if (this.settings.showRelated) {
-      const groups = { in: this.relatedGroups(file, "in"), out: this.relatedGroups(file, "out") };
-      if (groups.in.length || groups.out.length) {
-        const targets = [
-          root.querySelector(".markdown-source-view .cm-sizer"),
-          root.querySelector(".markdown-reading-view .mod-footer"),
-        ];
-        for (const t of targets) {
-          if (!t) continue;
-          const sec = createDiv("ot-related");
-          this.renderRelated(sec, file, groups, view);
-          const bl = t.querySelector(":scope > .embedded-backlinks");
-          if (t.classList.contains("mod-footer")) t.prepend(sec);
-          else if (bl) bl.before(sec);
-          else t.append(sec);
-        }
-      }
+      // Defer bottom-of-page Related cards until after the first paint so page switching feels instant
+      view._otRelTimer = window.setTimeout(() => {
+        view._otRelTimer = null;
+        if (view.file !== file || view._otSig !== sig || !root.isConnected) return;
+        const groups = { in: this.relatedGroups(file, "in"), out: this.relatedGroups(file, "out") };
+        if (!groups.in.length && !groups.out.length) return;
+        const t = mode === "preview"
+          ? root.querySelector(".markdown-reading-view .mod-footer")
+          : root.querySelector(".markdown-source-view .cm-sizer");
+        if (!t) return;
+        t.querySelectorAll(":scope > .ot-related").forEach((el) => el.remove());
+        const sec = createDiv("ot-related");
+        this.renderRelated(sec, file, groups, view);
+        const bl = t.querySelector(":scope > .embedded-backlinks");
+        if (t.classList.contains("mod-footer")) t.prepend(sec);
+        else if (bl) bl.before(sec);
+        else t.append(sec);
+      }, 24);
     }
   }
 
@@ -2442,7 +3235,7 @@ class TypefoldPlugin extends Plugin {
     if (this.settings.showBanner) {
       const src = this.thumbnailFor(file, true);
       if (src) this.bannerImage(header, src, file.path, file);
-      else this.drawTypeBanner(header, key);
+      else this.drawTypeBanner(header, key, file);
     }
     const chips = header.createDiv("ot-chips");
     const openInNav = () => this.activateView().then(() => this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view?.select(key, { noOpen: true }));
@@ -2451,12 +3244,26 @@ class TypefoldPlugin extends Plugin {
     setIcon(tchip.createSpan("ot-chip-icon"), this.iconFor(key));
     tchip.createSpan({ text: "Object type" });
     tchip.onclick = openInNav;
-    const n = this.filesFor(key).length, folders = this.typeFolders(key).length;
-    const fchip = chips.createDiv("ot-chip ot-folder-chip");
+    const n = this.filesFor(key).length;
+    const rootFolders = this.typeFolders(key)
+      .map((fp) => this.app.vault.getAbstractFileByPath(fp))
+      .filter((af) => af instanceof TFolder);
+    const subCount = rootFolders.length === 1
+      ? rootFolders[0].children.filter((c) => c instanceof TFolder && !c.name.startsWith(".") && !this.isArchived(c.path)).length
+      : rootFolders.length;
+    const fOpen = this.isFolderBoxOpen(file);
+    const fchip = chips.createDiv("ot-chip ot-folder-chip" + (rootFolders.length && fOpen ? " is-open" : ""));
     setIcon(fchip.createSpan("ot-chip-icon"), "files");
     fchip.createSpan({ text: `${n} notes` });
-    if (folders > 1) { fchip.createSpan({ cls: "ot-dot", text: "·" }); fchip.createSpan({ text: `${folders} folders` }); }
-    fchip.onclick = openInNav;
+    if (subCount > 0) { fchip.createSpan({ cls: "ot-dot", text: "·" }); fchip.createSpan({ text: `${subCount} folders` }); }
+    fchip.setAttr("aria-label", rootFolders.length
+      ? (fOpen ? "Hide folder contents" : "Show subfolders & files") + " · ⌘-click opens in sidebar"
+      : "Show in sidebar");
+    fchip.onclick = (evt) => {
+      evt.stopPropagation();
+      if (!rootFolders.length || Keymap.isModEvent(evt)) return openInNav();
+      this.toggleFolderBoxOpen(file, fchip, header, true);
+    };
     const add = chips.createDiv("ot-chip ot-folder-chip");
     setIcon(add.createSpan("ot-chip-icon"), "plus");
     add.createSpan({ text: `New ${this.labelFor(key)}` });
@@ -2465,42 +3272,92 @@ class TypefoldPlugin extends Plugin {
     setIcon(edit, "palette");
     edit.setAttr("aria-label", "Icon, colour & folders");
     edit.onclick = () => new TypeConfigModal(this, key, () => this.decorateAll()).open();
+    const hasCustomBanner = !!this.bannerKey(file);
+    const bbtn = chips.createDiv("ot-chip-btn");
+    setIcon(bbtn, "image");
+    bbtn.setAttr("aria-label", hasCustomBanner ? "Banner" : "Change banner");
+    bbtn.onclick = (evt) => {
+      if (!hasCustomBanner) return new BannerPickerModal(this, file).open();
+      const m = new Menu();
+      const box = view?.containerEl.querySelector(".ot-banner");
+      const bpath = box?.dataset.bannerPath;
+      if (box && bpath) {
+        const st = this.bannerStyle(bpath);
+        m.addItem((i) => i.setTitle("Fill").setIcon("maximize").setChecked(st.fit === "fill").onClick(async () => { await this.setBannerStyle(bpath, { fit: "fill" }); this.applyBannerStyle(box, bpath); }));
+        m.addItem((i) => i.setTitle("Fit").setIcon("minimize").setChecked(st.fit === "fit").onClick(async () => { await this.setBannerStyle(bpath, { fit: "fit" }); this.applyBannerStyle(box, bpath); }));
+        if (st.fit === "fill") m.addItem((i) => i.setTitle("Reposition").setIcon("move").onClick(() => this.repositionBanner(box, bpath)));
+        m.addSeparator();
+      }
+      m.addItem((i) => i.setTitle("Change banner").setIcon("image").onClick(() => new BannerPickerModal(this, file).open()));
+      m.addItem((i) => i.setTitle("Use default banner").setIcon("rotate-ccw").onClick(() => this.setBanner(file, null)));
+      m.showAtMouseEvent(evt);
+    };
+    if (rootFolders.length) {
+      this.renderFolderBox(header, file, rootFolders.length === 1 ? rootFolders[0] : rootFolders, key, view);
+    }
   }
 
   renderNoteHeader(header, file, typeKey, fnFolder = null, view = null) {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || {};
     const fstyle = fnFolder ? this.folderStyle(fnFolder.path) : null;
     const color = fstyle?.color || (typeKey ? this.colorFor(typeKey) : "var(--ot-accent)");
-    if (this.settings.showBanner) {
+    const bannerHidden = this.isBannerHidden(file);
+    if (this.settings.showBanner && !bannerHidden) {
       const src = this.thumbnailFor(file, true);
       if (src) this.bannerImage(header, src, file.path, file);
-      else if (fnFolder) {
-        // folder notes without a cover get a generated banner in the type colour
-        const b = header.createDiv("ot-banner ot-banner-generated");
-        b.style.setProperty("--ot-color", color);
-        setIcon(b.createDiv("ot-banner-glyph"), fstyle?.icon || "folder-open");
-        // folder names live in the breadcrumb now, not on the banner
-      } else if (this.usesDefaultBanner(file)) this.drawDefaultBanner(header, file);
+      else if (this.usesDefaultBanner(file)) this.drawDefaultBanner(header, file);
     }
     const chips = header.createDiv("ot-chips");
     const openInNav = (k) => this.activateView().then(() => this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view?.select(k));
-    for (const tk of this.typesOfFile(file)) {
-      const tchip = chips.createDiv("ot-chip ot-type-chip");
-      tchip.style.setProperty("--ot-color", this.colorFor(tk));
-      setIcon(tchip.createSpan("ot-chip-icon"), this.iconFor(tk));
-      tchip.createSpan({ text: this.labelFor(tk) });
-      tchip.onclick = () => openInNav(tk);
+    const fileTypes = this.typesOfFile(file);
+    const typeGroup = chips.createDiv("ot-type-chips");
+    if (fileTypes.length) {
+      fileTypes.forEach((tk, idx) => {
+        const tchip = typeGroup.createDiv("ot-chip ot-type-chip");
+        tchip.style.setProperty("--ot-color", this.colorFor(tk));
+        setIcon(tchip.createSpan("ot-chip-icon"), this.iconFor(tk));
+        tchip.createSpan({ text: this.labelFor(tk) });
+        if (idx === fileTypes.length - 1) setIcon(tchip.createSpan("ot-type-chip-caret"), "chevron-down");
+        tchip.setAttr("aria-label", "Toggle types · ⌘-click opens in sidebar");
+        tchip.onclick = (evt) => {
+          evt.stopPropagation();
+          if (Keymap.isModEvent(evt)) return openInNav(tk);
+          this.openTypePopover(typeGroup, file);
+        };
+      });
+    } else {
+      const addType = typeGroup.createDiv("ot-chip ot-type-chip ot-type-add");
+      setIcon(addType.createSpan("ot-chip-icon"), "plus");
+      addType.createSpan({ text: "Type" });
+      setIcon(addType.createSpan("ot-type-chip-caret"), "chevron-down");
+      addType.setAttr("aria-label", "Choose types");
+      addType.onclick = (evt) => { evt.stopPropagation(); this.openTypePopover(typeGroup, file); };
     }
     if (fnFolder) {
-      const notes = [], subs = fnFolder.children.filter((c) => !c.extension).length;
-      const walk = (fo) => fo.children.forEach((c) => c.extension ? (c.extension === "md" && c !== file && !this.isFolderNote(c) && notes.push(c)) : walk(c));
+      const notes = [], subs = fnFolder.children.filter((c) => !c.extension && !c.name.startsWith(".") && !this.isArchived(c.path)).length;
+      const walk = (fo) => fo.children.forEach((c) => c.extension ? (c.extension === "md" && c !== file && !this.isFolderNote(c) && !this.isArchived(c.path) && notes.push(c)) : (!c.name.startsWith(".") && !this.isArchived(c.path) && walk(c)));
       walk(fnFolder);
-      const fchip = chips.createDiv("ot-chip ot-folder-chip");
-      setIcon(fchip.createSpan("ot-chip-icon"), fstyle?.icon || "folder");
+      const fOpen = this.isFolderBoxOpen(file);
+      const fchip = chips.createDiv("ot-chip ot-folder-chip" + (fOpen ? " is-open" : ""));
+      const fchipIc = fchip.createSpan("ot-chip-icon");
+      const fChipInfo = this.crumbIconInfo(fnFolder.path, null, null);
+      if (fChipInfo?.iconize) {
+        const izCol = fstyle?.color && fstyle.color !== NO_COLOR && !String(fstyle.color).startsWith("var(") ? fstyle.color : fChipInfo.iconize.color;
+        if (!this.drawIconize(fchipIc, { name: fChipInfo.iconize.name, color: izCol })) {
+          setIcon(fchipIc, TypefoldPlugin.iconizeToLucide(fChipInfo.iconize.name) || "folder");
+        }
+      } else {
+        setIcon(fchipIc, fChipInfo?.icon || fstyle?.icon || "folder");
+      }
       if (fstyle?.color) fchip.style.setProperty("--ot-color", fstyle.color), fchip.addClass("has-color");
       fchip.createSpan({ text: `${notes.length} notes` });
       if (subs) { fchip.createSpan({ cls: "ot-dot", text: "·" }); fchip.createSpan({ text: `${subs} folders` }); }
-      if (typeKey) fchip.onclick = () => openInNav(this.folderKey(typeKey, fnFolder.path));
+      fchip.setAttr("aria-label", (fOpen ? "Hide folder contents" : "Show subfolders & files") + (typeKey ? " · ⌘-click opens in sidebar" : ""));
+      fchip.onclick = (evt) => {
+        evt.stopPropagation();
+        if (typeKey && Keymap.isModEvent(evt)) return openInNav(this.folderKey(typeKey, fnFolder.path));
+        this.toggleFolderBoxOpen(file, fchip, header, !!typeKey);
+      };
     }
 
     // collections (links to notes) and tags are shown apart, under the chips
@@ -2508,16 +3365,16 @@ class TypefoldPlugin extends Plugin {
     const cols = listOf(fm.collections).map(cleanLink);
     const tags = (Array.isArray(fm.tags) ? fm.tags : fm.tags == null ? [] : String(fm.tags).split(/[,\s]+/))
       .map((x) => String(x ?? "").replace(/^#/, "").trim()).filter(Boolean);
-    // properties: show / edit them right here
+    // properties: show / edit them right here (type & cssclasses are managed in the chip bar above, so hide them here)
     this.propsOpen ||= new Set();
-    const nProps = Object.keys(fm).filter((k) => k !== "position").length;
+    const nProps = Object.keys(fm).filter((k) => k !== "position" && !this.isHiddenProp(k)).length;
     const tfProps = this.settings.propertiesView !== "obsidian";
     const open = tfProps ? this.propsOpen.has(file.path) : !this.settings.hideProperties || this.propsOpen.has(file.path);
     view?.containerEl.toggleClass("ot-show-props", !tfProps && open);
     view?.containerEl.toggleClass("ot-tf-props", tfProps);
     const pbtn = chips.createDiv("ot-chip ot-props-chip" + (open ? " is-open" : ""));
     setIcon(pbtn.createSpan("ot-chip-icon"), "list");
-    pbtn.createSpan({ text: nProps ? `${nProps} properties` : "Add property" });
+    pbtn.createSpan({ text: nProps === 1 ? "1 property" : nProps ? `${nProps} properties` : "Add property" });
     pbtn.setAttr("aria-label", open ? "Hide properties" : "Show and edit properties");
     pbtn.onclick = () => {
       if (tfProps) {
@@ -2539,6 +3396,7 @@ class TypefoldPlugin extends Plugin {
 
     const ibtn = chips.createDiv("ot-chip-btn");
     const hasIcon = !!(this.iconizeInfo(fnFolder ? fnFolder.path : file.path) || this.settings.noteIcons?.[file.path]
+      || this.usesParentIcon(file)
       || (fnFolder && typeKey && this.settings.types[this.folderKey(typeKey, fnFolder.path)]?.icon));
     setIcon(ibtn, hasIcon ? "smile" : "smile-plus");
     ibtn.setAttr("aria-label", fnFolder ? "Folder icon" : hasIcon ? "Change icon" : "Add icon");
@@ -2547,7 +3405,7 @@ class TypefoldPlugin extends Plugin {
       else new NoteIconModal(this, file).open();
     };
 
-    const hasBanner = !!this.bannerKey(file) || (this.usesDefaultBanner(file) && !!this.defaultBannerSource(file));
+    const hasBanner = !bannerHidden && (!!this.bannerKey(file) || (this.usesDefaultBanner(file) && !!this.defaultBannerSource(file)));
     const bbtn = chips.createDiv("ot-chip-btn");
     setIcon(bbtn, hasBanner ? "image" : "image-plus");
     bbtn.setAttr("aria-label", hasBanner ? "Banner" : "Add banner");
@@ -2570,6 +3428,22 @@ class TypefoldPlugin extends Plugin {
       }));
       m.showAtMouseEvent(evt);
     };
+    if (!fnFolder && this.canMakeFolderNoteForFile(file)) {
+      const fnBtn = chips.createDiv("ot-chip-btn");
+      setIcon(fnBtn, "folder-plus");
+      fnBtn.setAttr("aria-label", "Make folder note for this");
+      fnBtn.onclick = () => this.makeFolderNoteForFile(file);
+    }
+    if (this.settings.enableNoteStyle !== false) {
+      const curF = this.activeStyleOption(file, this.noteFontOpts());
+      const curW = this.activeStyleOption(file, this.noteWidthOpts());
+      const hasCustom = !!(curF?.cls || curW?.cls);
+      const stBtn = chips.createDiv("ot-chip-btn ot-style-btn" + (hasCustom ? " is-active" : ""));
+      setIcon(stBtn, "sliders-horizontal");
+      const summary = [curF?.cls && curF.label, curW?.cls && curW.label].filter(Boolean).join(" · ");
+      stBtn.setAttr("aria-label", summary ? `Note style (${summary})` : "Note style (font & width)");
+      stBtn.onclick = (evt) => { evt.stopPropagation(); this.openNoteStylePopover(stBtn, file); };
+    }
     if (cols.length) {
       const cchip = chips.createDiv("ot-chip ot-collections-chip");
       setIcon(cchip.createSpan("ot-chip-icon"), "library");
@@ -2583,15 +3457,18 @@ class TypefoldPlugin extends Plugin {
         };
       });
     }
-    // tags: one pill each, never broken across lines; click → search that tag
+    // tags: one pill each, never broken across lines; click → open TagView
     if (tags.length && this.settings.showNoteTags !== false) {
       const row = header.createDiv("ot-tag-pills");
       const LIMIT = 8;
       const draw = (all) => {
         row.empty();
         for (const t of all ? tags : tags.slice(0, LIMIT)) {
-          const pill = row.createSpan({ cls: "ot-tag-pill", text: "#" + t });
-          pill.onclick = () => this.app.internalPlugins?.getPluginById?.("global-search")?.instance?.openGlobalSearch(`tag:#${t}`);
+          const tcol = this.propChipColor("tags", t);
+          const pill = row.createSpan({ cls: "ot-tag-pill" + (tcol ? " has-color" : ""), text: "#" + t });
+          if (tcol) pill.style.setProperty("--ot-chip-color", tcol);
+          pill.onclick = (evt) => this.openTagView(t, Keymap.isModEvent(evt));
+          pill.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); this.openPropChipPopover(pill, "tags", t); };
         }
         if (!all && tags.length > LIMIT) {
           const more = row.createSpan({ cls: "ot-tag-pill ot-tag-more", text: `+${tags.length - LIMIT}` });
@@ -2600,6 +3477,7 @@ class TypefoldPlugin extends Plugin {
       };
       draw(false);
     }
+    if (fnFolder) this.renderFolderBox(header, file, fnFolder, typeKey, view);
     this.renderPropBox(header, file, fm, view);
   }
 
@@ -2630,7 +3508,7 @@ class TypefoldPlugin extends Plugin {
   drawDefaultBanner(parent, file) {
     const src = this.defaultBannerSource(file);
     if (!src) return false;
-    if (src.typeKey) this.drawTypeBanner(parent, src.typeKey);
+    if (src.typeKey) this.drawTypeBanner(parent, src.typeKey, file);
     else this.bannerImage(parent, src.src, src.file.path, src.file);
     return true;
   }
@@ -2647,12 +3525,25 @@ class TypefoldPlugin extends Plugin {
     const src = page ? this.thumbnailFor(page, true) : null;
     return { key, src, page, color: this.colorFor(key), icon: this.iconFor(key), text: this.typeFolders(key).join("  ·  ") || "Object type" };
   }
-  drawTypeBanner(parent, key) {
+  drawTypeBanner(parent, key, file = null) {
     const b = this.typeBanner(key);
     if (b.src) { this.bannerImage(parent, b.src, b.page.path, b.page); return; }
     const el = parent.createDiv("ot-banner ot-banner-generated");
     el.style.setProperty("--ot-color", b.color);
-    setIcon(el.createDiv("ot-banner-glyph"), b.icon);
+    if (!isImageIcon(b.icon)) setIcon(el.createDiv("ot-banner-glyph"), b.icon);
+    const targetFile = file || b.page;
+    if (targetFile) {
+      const isTP = !!this.typePageKey(targetFile);
+      el.oncontextmenu = (evt) => {
+        evt.preventDefault();
+        const m = new Menu();
+        m.addItem((i) => i.setTitle("Change banner").setIcon("image").onClick(() => new BannerPickerModal(this, targetFile).open()));
+        if (!isTP && this.usesDefaultBanner(targetFile)) {
+          m.addItem((i) => i.setTitle("Remove banner").setIcon("trash-2").onClick(() => this.setDefaultBanner(targetFile, false)));
+        }
+        m.showAtMouseEvent(evt);
+      };
+    }
     // no folder names on the banner: the breadcrumb already shows where the note is
   }
 
@@ -2686,9 +3577,10 @@ class TypefoldPlugin extends Plugin {
     if (st.fit === "fill") m.addItem((i) => i.setTitle("Reposition").setIcon("move").onClick(() => this.repositionBanner(box, path)));
     if (st.x !== 50 || st.y !== 50) m.addItem((i) => i.setTitle("Reset position").setIcon("rotate-ccw").onClick(async () => { await this.setBannerStyle(path, { x: 50, y: 50 }); this.applyBannerStyle(box, path); }));
     if (file && file.path === path && this.bannerKey(file)) {
+      const isTypePage = !!this.typePageKey(file);
       m.addSeparator();
       m.addItem((i) => i.setTitle("Change banner").setIcon("image").onClick(() => new BannerPickerModal(this, file).open()));
-      m.addItem((i) => i.setTitle("Remove banner").setIcon("trash-2").onClick(() => this.setBanner(file, null)));
+      m.addItem((i) => i.setTitle(isTypePage ? "Use default banner" : "Remove banner").setIcon(isTypePage ? "rotate-ccw" : "trash-2").onClick(() => this.setBanner(file, null)));
     }
     m.showAtMouseEvent(evt);
   }
@@ -2734,13 +3626,139 @@ class TypefoldPlugin extends Plugin {
     };
   }
 
+  /* ── page icon image resize & reposition ── */
+  async savePageImageIcon(file, fnFolder, typeKey, nextIcon) {
+    if (fnFolder) {
+      let fkey = null;
+      for (const [k, c] of Object.entries(this.settings.types)) {
+        if (k.startsWith("fold:") && k.endsWith("::" + fnFolder.path) && c.icon && isImageIcon(c.icon)) { fkey = k; break; }
+      }
+      if (!fkey && typeKey) fkey = this.folderKey(typeKey, fnFolder.path);
+      if (fkey) {
+        const c = this.conf(fkey);
+        if (nextIcon) c.icon = nextIcon; else delete c.icon;
+        await this.saveSettings();
+        this.afterIconChange(file);
+        return;
+      }
+    }
+    await this.setNoteIcon(file, nextIcon, NO_COLOR);
+  }
+  pageIconMenu(evt, pi, file, fnFolder, typeKey, iconId) {
+    const parsed = parseImageIcon(iconId);
+    if (!parsed) return;
+    const m = new Menu();
+    m.addItem((i) => i.setTitle("Resize & reposition").setIcon("move").onClick(() => this.repositionPageIcon(pi, file, fnFolder, typeKey, iconId)));
+    if (parsed.scale !== 1 || parsed.x !== 0 || parsed.y !== 0) {
+      m.addItem((i) => i.setTitle("Reset size & position").setIcon("rotate-ccw").onClick(() =>
+        this.savePageImageIcon(file, fnFolder, typeKey, formatImageIcon(parsed.raw, 1, 0, 0))));
+    }
+    m.addSeparator();
+    m.addItem((i) => i.setTitle("Change icon…").setIcon("image").onClick(() => {
+      if (fnFolder && typeKey) new TypeConfigModal(this, this.folderKey(typeKey, fnFolder.path), () => this.afterIconChange(file)).open();
+      else new NoteIconModal(this, file).open();
+    }));
+    m.addItem((i) => {
+      i.setTitle("Remove icon").setIcon("trash-2").onClick(() => this.savePageImageIcon(file, fnFolder, typeKey, null));
+      i.setWarning?.(true);
+    });
+    m.showAtMouseEvent(evt);
+  }
+  /** drag & zoom the image directly inside the page icon above the title, then Save */
+  repositionPageIcon(pi, file, fnFolder, typeKey, iconId) {
+    const img = pi.querySelector("img");
+    const parsed = parseImageIcon(iconId);
+    if (!img || !parsed || pi.hasClass("is-repositioning")) return;
+    let { scale, x, y } = parsed;
+    const start = { scale, x, y };
+    pi.addClass("is-repositioning");
+    const bar = document.body.createDiv("ot-icon-reposition-bar");
+    for (const t of ["mousedown", "click", "keydown"]) bar.addEventListener(t, (e) => e.stopPropagation());
+    bar.createSpan({ cls: "ot-icon-rep-hint", text: "Drag icon to move" });
+    const row = bar.createDiv("ot-icon-rep-row");
+    row.createSpan({ cls: "ot-icon-rep-lbl", text: "Size" });
+    const slider = row.createEl("input", { type: "range", attr: { min: "50", max: "300", step: "5", value: String(Math.round(scale * 100)) } });
+    const pct = row.createSpan({ cls: "ot-icon-rep-pct", text: `${Math.round(scale * 100)}%` });
+    const acts = bar.createDiv("ot-icon-rep-acts");
+    const reset = acts.createEl("button", { text: "Reset" });
+    acts.createDiv("ot-spacer");
+    const cancel = acts.createEl("button", { text: "Cancel" });
+    const save = acts.createEl("button", { cls: "mod-cta", text: "Save" });
+
+    const place = () => {
+      const r = pi.getBoundingClientRect();
+      bar.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 250))}px`;
+      bar.style.top = `${Math.min(window.innerHeight - 110, r.bottom + 8)}px`;
+    };
+    place();
+    const paint = () => {
+      applyImgIconTransform(img, { scale, x, y });
+      slider.value = String(Math.round(scale * 100));
+      pct.setText(`${Math.round(scale * 100)}%`);
+    };
+    slider.oninput = () => { scale = Number(slider.value) / 100; paint(); };
+    reset.onclick = () => { scale = 1; x = 0; y = 0; paint(); };
+
+    const onWheel = (e) => {
+      e.preventDefault();
+      scale = Math.min(3, Math.max(0.5, scale + (e.deltaY < 0 ? 0.08 : -0.08)));
+      paint();
+    };
+    const onDown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { pi.setPointerCapture(e.pointerId); } catch (err) {}
+      const bw = pi.clientWidth || 78, bh = pi.clientHeight || 78;
+      const sx = e.clientX, sy = e.clientY, x0 = x, y0 = y;
+      const move = (ev) => {
+        x = Math.min(60, Math.max(-60, x0 + ((ev.clientX - sx) / bw) * 100));
+        y = Math.min(60, Math.max(-60, y0 + ((ev.clientY - sy) / bh) * 100));
+        paint();
+      };
+      const up = () => { pi.removeEventListener("pointermove", move); pi.removeEventListener("pointerup", up); pi.removeEventListener("pointercancel", up); };
+      pi.addEventListener("pointermove", move);
+      pi.addEventListener("pointerup", up);
+      pi.addEventListener("pointercancel", up);
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); finish(false); } };
+    const finish = async (keep) => {
+      pi.removeClass("is-repositioning");
+      pi.removeEventListener("pointerdown", onDown);
+      pi.removeEventListener("wheel", onWheel);
+      document.removeEventListener("keydown", onKey, true);
+      bar.remove();
+      if (keep) await this.savePageImageIcon(file, fnFolder, typeKey, formatImageIcon(parsed.raw, scale, x, y));
+      else applyImgIconTransform(img, start);
+    };
+    pi.addEventListener("pointerdown", onDown);
+    pi.addEventListener("wheel", onWheel, { passive: false });
+    document.addEventListener("keydown", onKey, true);
+    cancel.onclick = () => finish(false);
+    save.onclick = () => finish(true);
+  }
+
   bannerKey(file) {
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || {};
     return THUMB_KEYS.find((k) => this.resolveImage(fm[k], file.path)) || null;
   }
 
+  isBannerHidden(file) { return !!(file && this.settings.hiddenBanners?.[file.path]); }
+  async setBannerHidden(file, hidden) {
+    if (!file) return;
+    this.settings.hiddenBanners ||= {};
+    if (hidden) this.settings.hiddenBanners[file.path] = true;
+    else delete this.settings.hiddenBanners[file.path];
+    await this.saveData(this.settings);
+    this.bumpDeco();
+    this.decorateAll();
+  }
   async setBanner(file, value) {
-    if (value != null && this.usesDefaultBanner(file)) { delete this.settings.defaultBanners[file.path]; await this.saveData(this.settings); }
+    if (value != null) {
+      let dirty = false;
+      if (this.usesDefaultBanner(file)) { delete this.settings.defaultBanners[file.path]; dirty = true; }
+      if (this.isBannerHidden(file)) { delete this.settings.hiddenBanners[file.path]; dirty = true; }
+      if (dirty) await this.saveData(this.settings);
+    }
     const existing = this.bannerKey(file);
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       if (value == null) { if (existing) delete fm[existing]; }
@@ -2750,7 +3768,7 @@ class TypefoldPlugin extends Plugin {
 
   /** stretch a note's cover to the full width of its pane and up to its top edge */
   fitCover(el) {
-    if (this.settings.bannerWidth === "inset") { el.style.marginLeft = ""; el.style.marginTop = ""; el.style.width = ""; return; }
+    if (this.settings.bannerWidth !== "full") { el.style.marginLeft = ""; el.style.marginTop = ""; el.style.width = ""; return; }
     const scroller = el.closest(".cm-scroller, .markdown-preview-view");
     if (!scroller || !scroller.clientWidth) return;
     el.style.marginLeft = ""; el.style.marginTop = ""; el.style.width = "";
@@ -2768,7 +3786,65 @@ class TypefoldPlugin extends Plugin {
     (this._coverROs ||= new Set()).add(ro);
   }
 
-  /** the folders a note sits in, as a clickable path above its title (Masters › Application › UT Austin › SOP) */
+  /** custom icon configured for a folder (or its folder note) or a single note, for breadcrumbs */
+  crumbIconInfo(folderPath, file = null, skipTypeRoot = null) {
+    if (folderPath) {
+      if (skipTypeRoot && folderPath === skipTypeRoot) return null;
+      const fs = this.folderStyle(folderPath);
+      if (fs?.icon) return { icon: fs.icon, color: fs.color };
+      const fn = this.folderNoteOf(folderPath);
+      const fnOwn = fn && this.settings.noteIcons?.[fn.path];
+      if (fnOwn?.icon) return fnOwn;
+      const iz = this.iconizeInfo(folderPath) || (fn && this.iconizeInfo(fn.path));
+      if (iz?.name) return { iconize: iz };
+      return null;
+    }
+    if (!file) return null;
+    const own = this.settings.noteIcons?.[file.path];
+    if (own?.icon) return own;
+    const iz = this.iconizeInfo(file.path);
+    if (iz?.name) return { iconize: iz };
+    const pIc = this.resolvedParentIcon(file);
+    if (pIc) return pIc;
+    return null;
+  }
+
+  /** walk up from `folderPath` to find the nearest configured folder icon (Typefold folder icon, folder note icon, or Iconize); falls back to type icon */
+  nearestIconForFolder(folderPath, typeKey = null) {
+    const ck = `${folderPath || ""}|${typeKey || ""}`;
+    const cache = (this._nearestFolderIcon ||= new Map());
+    if (cache.has(ck)) return cache.get(ck);
+    const fallbackColor = typeKey ? this.colorFor(typeKey) : NO_COLOR;
+    const parts = (folderPath || "").split("/").filter(Boolean);
+    let res = null;
+    for (let i = parts.length; i >= 1; i--) {
+      const p = parts.slice(0, i).join("/");
+      const info = this.crumbIconInfo(p, null, null);
+      if (info) {
+        res = info.iconize
+          ? { iconize: info.iconize, color: info.iconize.color || fallbackColor }
+          : { icon: info.icon, color: info.color || fallbackColor };
+        break;
+      }
+    }
+    if (!res && typeKey) res = { icon: this.iconFor(typeKey), color: this.colorFor(typeKey) };
+    cache.set(ck, res);
+    return res;
+  }
+
+  /** paint a resolved icon info ({ icon, color } or { iconize }) into `el` as an `.ot-icon` tile */
+  paintResolvedIcon(el, info, fallbackIcon = "folder", fallbackColor = NO_COLOR) {
+    if (info?.iconize) {
+      el.empty();
+      el.addClass("ot-icon");
+      el.removeClass("ot-icon-img");
+      el.style.setProperty("--ot-color", info.color || fallbackColor);
+      if (this.drawIconize(el, info.iconize)) return el;
+    }
+    return paintIcon(el, info?.icon || fallbackIcon, info?.color || fallbackColor);
+  }
+
+  /** the folders a note sits in, as a clickable path above its title (Work › Projects › Report) */
   renderBreadcrumb(file, typeKey, fnFolder) {
     // a folder note's own folder is its title, so the path stops at the folder above it
     const folder = fnFolder ? fnFolder.parent : file.parent;
@@ -2776,6 +3852,18 @@ class TypefoldPlugin extends Plugin {
     const parts = folder.path.split("/");
     const el = createDiv("ot-note-header ot-breadcrumb");
     if (typeKey) paintIcon(el.createSpan("ot-crumb-type"), this.iconFor(typeKey), this.colorFor(typeKey));
+    const typeRoot = typeKey ? this.typeRoot(typeKey) : null;
+    const drawCrumbIcon = (parent, info, extraCls = "") => {
+      if (!info) return;
+      const ic = parent.createSpan("ot-crumb-icon" + (extraCls ? " " + extraCls : ""));
+      if (info.iconize) {
+        if (!this.drawIconize(ic, info.iconize)) ic.remove();
+      } else {
+        ic.toggleClass("ot-crumb-icon-img", isImageIcon(info.icon));
+        if (info.color && !isImageIcon(info.icon)) ic.style.color = info.color;
+        setIcon(ic, info.icon, info.color);
+      }
+    };
     const path = el.createSpan("ot-crumb-path");
     const open = async (p, evt) => {
       if (Keymap.isModEvent(evt)) {
@@ -2803,28 +3891,736 @@ class TypefoldPlugin extends Plugin {
           more.onclick = () => draw(true);
           return;
         }
-        const seg = path.createSpan({ cls: "ot-crumb-seg", text: parts[i] });
+        const segPath = parts.slice(0, i + 1).join("/");
+        const seg = path.createSpan("ot-crumb-seg");
+        drawCrumbIcon(seg, this.crumbIconInfo(segPath, null, typeRoot));
+        seg.createSpan({ cls: "ot-crumb-seg-label", text: parts[i] });
         seg.setAttr("aria-label", "Show in sidebar · ⌘-click opens its folder note");
-        seg.onclick = (evt) => open(parts.slice(0, i + 1).join("/"), evt);
+        seg.onclick = (evt) => open(segPath, evt);
       });
     };
     draw(false);
     el.createSpan({ cls: "ot-crumb-sep", text: "/" });
+    const curIcon = fnFolder ? this.crumbIconInfo(fnFolder.path, file) : this.crumbIconInfo(null, file);
+    drawCrumbIcon(el, curIcon, "ot-crumb-cur-icon");
     el.createSpan({ cls: "ot-crumb-current", text: fnFolder ? fnFolder.name : file.basename });
     return el;
+  }
+
+  /** Multi-line plain-text excerpt of a note for Gallery "Contents" preview (cached per mtime) */
+  async noteExcerpt(file) {
+    if (!file || file.extension !== "md") return "";
+    const cache = (this._excerpts ||= new Map());
+    const hit = cache.get(file.path);
+    if (hit && hit.mtime === file.stat.mtime) return hit.text;
+    let body = await this.app.vault.cachedRead(file);
+    const fmEnd = this.app.metadataCache.getFileCache(file)?.frontmatterPosition?.end?.offset;
+    if (fmEnd) body = body.slice(fmEnd);
+    const lines = body.slice(0, 2400)
+      .replace(/```[\s\S]*?(```|$)/g, "")
+      .replace(/%%[\s\S]*?(%%|$)/g, "")
+      .replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/<[^>]+>/g, " ")
+      .split("\n")
+      .map((l) => l.replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+\[.\]\s+|[-*+]\s+|\d+\.\s+)/, "").replace(/[*_~=`]+/g, "").trim())
+      .filter(Boolean);
+    const text = lines.slice(0, 8).join("\n").slice(0, 320);
+    cache.set(file.path, { mtime: file.stat.mtime, text });
+    return text;
+  }
+  /** Lazily load a card's noteExcerpt only when it nears the viewport */
+  observeExcerpt(el, file, onEmpty) {
+    const run = () => {
+      this.noteExcerpt(file).then((t) => {
+        if (!el.isConnected) return;
+        if (t) el.setText(t);
+        else onEmpty?.(el);
+      });
+    };
+    const hit = this._excerpts?.get(file?.path);
+    if (hit && hit.mtime === file?.stat?.mtime) { run(); return; }
+    if (typeof IntersectionObserver === "undefined") { run(); return; }
+    if (!this._excerptIO) {
+      this._excerptIO = new IntersectionObserver((entries) => {
+        for (const ent of entries) {
+          if (!ent.isIntersecting) continue;
+          const target = ent.target;
+          this._excerptIO.unobserve(target);
+          const fn = target._otExcerptLoad;
+          if (fn) { delete target._otExcerptLoad; fn(); }
+        }
+      }, { rootMargin: "200px 0px" });
+    }
+    el._otExcerptLoad = run;
+    this._excerptIO.observe(el);
+  }
+
+  /** Per-page persisted open state for the folder/files contents box (works across all folder notes & object types) */
+  isFolderBoxOpen(file) { return !!(file && this.settings.folderBoxOpenMap?.[file.path]); }
+  async toggleFolderBoxOpen(file, fchip, header, hasSidebarKey) {
+    if (!file) return;
+    const map = (this.settings.folderBoxOpenMap ||= {});
+    const willOpen = !map[file.path];
+    if (willOpen) map[file.path] = true;
+    else delete map[file.path];
+    delete this.settings.folderBoxOpen;
+    this.bumpDeco();
+    fchip.toggleClass("is-open", willOpen);
+    fchip.setAttr("aria-label", (willOpen ? "Hide folder contents" : "Show subfolders & files") + (hasSidebarKey ? " · ⌘-click opens in sidebar" : ""));
+    header._otFolderBox?.redraw();
+    await this.saveData(this.settings);
+  }
+
+  /** toggleable folder contents panel under a folder note / object type chip: Gallery cards or collapsible Toggle List */
+  renderFolderBox(header, file, folderOrFolders, typeKey, view) {
+    const wrap = header.createDiv("ot-folderbox-wrap");
+    for (const t of ["mousedown", "keydown", "keyup", "beforeinput", "input", "paste", "cut", "copy"]) wrap.addEventListener(t, (e) => e.stopPropagation());
+    const state = {
+      tab: (view?._otFolderBox?.path === file.path && view._otFolderBox.tab) || "all",
+      sort: (view?._otFolderBox?.path === file.path && view._otFolderBox.sort) || "manual",
+      view: this.settings.folderBoxViewMap?.[file.path] || "gallery",
+      preview: this.settings.folderBoxPreviewMap?.[file.path] || "banner",
+      path: file.path,
+    };
+    if (view) view._otFolderBox = state;
+    const showExt = ["md", "canvas", "base", ...DOC_EXT, ...IMG_EXT];
+    const bases = normalizePath(this.settings.basesFolder || "Typefold") + "/";
+    const openInNav = (k) => this.activateView().then(() => this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view?.select(k));
+    const isMulti = Array.isArray(folderOrFolders);
+    const rootPaths = isMulti ? folderOrFolders.map((f) => f.path) : [folderOrFolders.path];
+
+    const draw = () => {
+      wrap.empty();
+      if (!this.isFolderBoxOpen(file)) return;
+      const liveFolders = rootPaths
+        .map((fp) => this.app.vault.getAbstractFileByPath(fp))
+        .filter((af) => af instanceof TFolder);
+      if (!liveFolders.length) return;
+      const liveFolder = liveFolders[0];
+      const multiRoot = liveFolders.length > 1;
+
+      const directOf = (dir) => {
+        const subs = dir.children
+          .filter((c) => c instanceof TFolder && !c.name.startsWith(".") && !this.isArchived(c.path))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+        const files = dir.children
+          .filter((c) => c.extension && c !== file && showExt.includes(c.extension.toLowerCase()) && !this.isFolderNote(c) && !this.isArchived(c.path) && !c.path.startsWith(bases))
+          .sort((a, b) => a.basename.localeCompare(b.basename, undefined, { numeric: true }));
+        const cKey = typeKey ? (dir.path === this.typeRoot(typeKey) ? typeKey : this.folderKey(typeKey, dir.path)) : dir.path;
+        const entries = this.sortByTreeOrder(cKey, [
+          ...subs.map((fo) => ({ kind: "folder", path: fo.path, fo })),
+          ...files.map((f) => ({ kind: "file", path: f.path, f })),
+        ], (x) => x.path);
+        return { subs, files, entries };
+      };
+
+      const { subs: subFolders, files: directFiles, entries: directEntries } = multiRoot
+        ? {
+            subs: liveFolders,
+            files: [],
+            entries: this.sortByTreeOrder(typeKey || "multi", liveFolders.map((fo) => ({ kind: "folder", path: fo.path, fo })), (x) => x.path),
+          }
+        : directOf(liveFolder);
+      const allNotes = [];
+      const walk = (fo) => fo.children.forEach((c) => {
+        if (c instanceof TFolder) { if (!c.name.startsWith(".") && !this.isArchived(c.path)) walk(c); }
+        else if (c.extension === "md" && c !== file && !this.isFolderNote(c) && !this.isArchived(c.path) && !c.path.startsWith(bases)) allNotes.push(c);
+      });
+      for (const rf of liveFolders) walk(rf);
+
+      const sidebarKey = typeKey
+        ? (multiRoot || liveFolder.path === this.typeRoot(typeKey) ? typeKey : this.folderKey(typeKey, liveFolder.path))
+        : null;
+      const newNoteAction = () => (multiRoot && typeKey ? this.createObject(typeKey) : this.newNoteIn(liveFolder.path));
+      const newFolderAction = () => this.newFolderIn(liveFolder.path);
+      const relLabelFor = (f) => {
+        if (!f.parent) return "";
+        if (!multiRoot) return f.parent.path !== liveFolder.path ? f.parent.path.slice(liveFolder.path.length + 1) : "";
+        return f.parent.path;
+      };
+
+      const tabs = [{ id: "all", label: "All", count: directEntries.length }];
+      if (subFolders.length) tabs.push({ id: "folders", label: "Folders", count: subFolders.length });
+      if (directFiles.length) tabs.push({ id: "files", label: "Files", count: directFiles.length });
+      if (allNotes.length > directFiles.length) tabs.push({ id: "all-notes", label: "All notes", count: allNotes.length });
+      if (!tabs.some((t) => t.id === state.tab)) state.tab = "all";
+
+      const box = wrap.createDiv("ot-folderbox");
+      const bar = box.createDiv("ot-rel-tabs");
+      for (const t of tabs) {
+        const el = bar.createDiv("ot-rel-tab" + (state.tab === t.id ? " is-active" : ""));
+        el.createSpan({ cls: "ot-rel-tab-label", text: t.label });
+        el.createSpan({ cls: "ot-rel-tab-count", text: String(t.count) });
+        el.onclick = () => { state.tab = t.id; draw(); };
+      }
+      bar.createDiv("ot-spacer");
+
+      // List / Gallery / Board view switcher (stored per page)
+      const vSeg = bar.createDiv("ot-fb-views");
+      for (const [vid, vic, vtip] of [["list", "list", "List view (toggle)"], ["gallery", "layout-grid", "Gallery view"], ["board", "columns-3", "Board view"]]) {
+        const vb = vSeg.createDiv("ot-fb-view-btn" + (state.view === vid ? " is-active" : ""));
+        setIcon(vb, vic);
+        vb.setAttr("aria-label", vtip);
+        vb.onclick = () => {
+          state.view = vid;
+          this.settings.folderBoxViewMap ||= {};
+          if (vid === "gallery") delete this.settings.folderBoxViewMap[file.path];
+          else this.settings.folderBoxViewMap[file.path] = vid;
+          delete this.settings.folderBoxView;
+          this.saveSettingsDeferred();
+          draw();
+        };
+      }
+      if (state.view === "gallery") {
+        const pSeg = bar.createDiv("ot-fb-views ot-fb-previews");
+        for (const [pid, pic, ptip] of [["banner", "image", "Preview: Banner"], ["contents", "file-text", "Preview: Contents"]]) {
+          const pb = pSeg.createDiv("ot-fb-view-btn" + (state.preview === pid ? " is-active" : ""));
+          setIcon(pb, pic);
+          pb.setAttr("aria-label", ptip);
+          pb.onclick = () => {
+            state.preview = pid;
+            this.settings.folderBoxPreviewMap ||= {};
+            if (pid === "banner") delete this.settings.folderBoxPreviewMap[file.path];
+            else this.settings.folderBoxPreviewMap[file.path] = pid;
+            delete this.settings.folderBoxPreview;
+            this.saveSettingsDeferred();
+            draw();
+          };
+        }
+      }
+      const boardGroup = (this.settings.folderBoxBoardGroup && this.settings.folderBoxBoardGroup[file.path]) || "folder";
+      if (state.view === "board") {
+        const gLabel = boardGroup === "folder" ? "Folder" : boardGroup.slice(5);
+        const gBtn = bar.createDiv("ot-fb-group-btn");
+        setIcon(gBtn.createSpan("ot-fb-group-ic"), "layers");
+        gBtn.createSpan({ text: gLabel });
+        setIcon(gBtn.createSpan("ot-fb-group-caret"), "chevron-down");
+        gBtn.setAttr("aria-label", "Group board columns by");
+        gBtn.onclick = (evt) => {
+          const m = new Menu();
+          const setGrp = (val) => {
+            this.settings.folderBoxBoardGroup ||= {};
+            if (val === "folder") delete this.settings.folderBoxBoardGroup[file.path];
+            else this.settings.folderBoxBoardGroup[file.path] = val;
+            this.saveSettingsDeferred();
+            draw();
+          };
+          m.addItem((i) => i.setTitle("Folder").setIcon("folder").setChecked(boardGroup === "folder").onClick(() => setGrp("folder")));
+          // discover groupable frontmatter properties from notes and subfolder folder-notes
+          const skip = new Set(["position", "cssclasses", "cssclass", "aliases", "alias", "tags", "tag", "cover", "banner", "image", "thumbnail", "icon", "object-type", this.prop.toLowerCase()]);
+          const propCounts = new Map();
+          const sample = [...allNotes];
+          for (const fo of subFolders) { const fn = this.folderNoteOf(fo.path); if (fn && fn.extension === "md") sample.push(fn); }
+          for (const sf of sample) {
+            const fm = this.app.metadataCache.getFileCache(sf)?.frontmatter;
+            if (!fm) continue;
+            for (const [pk, pv] of Object.entries(fm)) {
+              if (skip.has(pk.toLowerCase()) || pv == null || pv === "") continue;
+              propCounts.set(pk, (propCounts.get(pk) || 0) + 1);
+            }
+          }
+          const props = [...propCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map((x) => x[0]).slice(0, 12);
+          if (props.length) m.addSeparator();
+          for (const pk of props) {
+            m.addItem((i) => i.setTitle(pk).setIcon("tag").setChecked(boardGroup === "prop:" + pk).onClick(() => setGrp("prop:" + pk)));
+          }
+          m.showAtMouseEvent(evt);
+        };
+      }
+
+      if (sidebarKey) {
+        const open = bar.createDiv("ot-rel-open");
+        setIcon(open.createSpan(), "arrow-up-right");
+        open.createSpan({ text: "Sidebar" });
+        open.onclick = () => openInNav(sidebarKey);
+      }
+      const sortBtn = bar.createDiv("clickable-icon ot-rel-btn");
+      setIcon(sortBtn, "arrow-up-down");
+      const sortLabel = state.sort === "manual" ? "Sorted by sidebar order / name" : state.sort === "name" ? "Sorted by name" : "Sorted by modified";
+      sortBtn.setAttr("aria-label", sortLabel);
+      sortBtn.onclick = () => {
+        state.sort = state.sort === "manual" ? "modified" : state.sort === "modified" ? "name" : "manual";
+        draw();
+      };
+
+      const countStats = (fo) => {
+        let n = 0, s = 0;
+        const w = (dir) => dir.children.forEach((c) => {
+          if (c instanceof TFolder) { if (!c.name.startsWith(".") && !this.isArchived(c.path)) { s++; w(c); } }
+          else if (c.extension === "md" && !this.isFolderNote(c) && !this.isArchived(c.path)) n++;
+        });
+        w(fo);
+        const parts = [];
+        if (n) parts.push(`${n} ${n === 1 ? "note" : "notes"}`);
+        if (s) parts.push(`${s} ${s === 1 ? "folder" : "folders"}`);
+        return parts.join(" · ") || "Empty";
+      };
+
+      const sortList = (items, getName, getMtime) => {
+        if (state.sort === "name") return [...items].sort((a, b) => getName(a).localeCompare(getName(b), undefined, { numeric: true }));
+        if (state.sort === "modified") return [...items].sort((a, b) => getMtime(b) - getMtime(a));
+        return items;
+      };
+      const sortEntries = (entries) => sortList(entries, (e) => e.kind === "folder" ? e.fo.name : e.f.basename, (e) => {
+        if (e.kind === "file") return e.f.stat?.mtime || 0;
+        const fn = this.folderNoteOf(e.fo.path);
+        return fn?.stat?.mtime || 0;
+      });
+
+      const fileKindMeta = (f) => ({
+        label: f.extension === "md" ? "Note" : f.extension.toUpperCase(),
+        icon: f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : IMG_EXT.includes(f.extension.toLowerCase()) ? "image" : "file",
+      });
+
+      if (state.view === "list") {
+        const listEl = box.createDiv("ot-fb-list");
+        const renderListFile = (f, depth, showRelPath = false) => {
+          const row = listEl.createDiv("ot-fb-row ot-fb-file-row");
+          row.style.paddingLeft = `${6 + depth * 18}px`;
+          row.createSpan("ot-fb-chev-gap");
+          const km = fileKindMeta(f);
+          const ic = row.createSpan("ot-fb-icon");
+          const li = this.linkIconFor(f.path, "");
+          if (li) this.paintResolvedIcon(ic, li, km.icon, typeKey ? this.colorFor(typeKey) : "#8E8E93");
+          else setIcon(ic, km.icon);
+          row.createSpan({ cls: "ot-fb-name", text: f.extension === "md" ? f.basename : f.name });
+          let sub = "";
+          if (showRelPath) sub = relLabelFor(f);
+          else if (f.extension === "md") sub = this.subtitleFor(f);
+          if (sub) row.createSpan({ cls: "ot-fb-sub", text: sub });
+          const kb = row.createSpan("ot-fb-kind ot-card-kind-file");
+          setIcon(kb.createSpan("ot-card-kind-icon"), km.icon);
+          kb.createSpan({ text: km.label });
+          row.onclick = (evt) => this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(f);
+          row.onmouseover = (evt) => this.app.workspace.trigger("hover-link", {
+            event: evt, source: "preview", hoverParent: view, targetEl: row, linktext: f.path,
+          });
+        };
+
+        const renderListFolder = (fo, depth) => {
+          const fbExp = (this.settings.folderBoxExpanded ||= {});
+          const isOpen = !!fbExp[fo.path];
+          const childData = directOf(fo);
+          const hasKids = childData.entries.length > 0;
+          const row = listEl.createDiv("ot-fb-row ot-fb-folder-row" + (isOpen ? " is-open" : ""));
+          row.style.paddingLeft = `${6 + depth * 18}px`;
+          const toggleOpen = (evt) => {
+            evt?.stopPropagation();
+            if (fbExp[fo.path]) delete fbExp[fo.path];
+            else fbExp[fo.path] = true;
+            this.saveSettingsDeferred();
+            draw();
+          };
+          const chev = row.createSpan("ot-fb-chev" + (isOpen ? " is-open" : "") + (hasKids ? "" : " is-empty"));
+          setIcon(chev, "chevron-right");
+          chev.setAttr("aria-label", isOpen ? "Collapse folder" : "Expand folder");
+          chev.onclick = toggleOpen;
+
+          const ic = row.createSpan("ot-fb-icon");
+          const info = this.nearestIconForFolder(fo.path, typeKey);
+          if (info && this.crumbIconInfo(fo.path, null, null)) this.paintResolvedIcon(ic, info, "folder", typeKey ? this.colorFor(typeKey) : "#8E8E93");
+          else setIcon(ic, isOpen ? "folder-open" : "folder");
+
+          const fnote = this.folderNoteOf(fo.path);
+          const nameEl = row.createSpan({ cls: "ot-fb-name", text: fo.name });
+          row.createSpan({ cls: "ot-fb-sub", text: countStats(fo) });
+          const kb = row.createSpan("ot-fb-kind ot-card-kind-folder");
+          setIcon(kb.createSpan("ot-card-kind-icon"), "folder");
+          kb.createSpan({ text: "Folder" });
+          if (fnote) {
+            const openBtn = row.createSpan("clickable-icon ot-fb-open");
+            setIcon(openBtn, "arrow-up-right");
+            openBtn.setAttr("aria-label", "Open folder note");
+            openBtn.onclick = (evt) => { evt.stopPropagation(); this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(fnote); };
+            nameEl.onmouseover = (evt) => this.app.workspace.trigger("hover-link", {
+              event: evt, source: "preview", hoverParent: view, targetEl: row, linktext: fnote.path,
+            });
+          }
+          // clicking the folder row toggles expand/collapse (⌘-click opens its folder note)
+          row.onclick = (evt) => {
+            if (fnote && Keymap.isModEvent(evt)) return this.app.workspace.getLeaf(true).openFile(fnote);
+            if (hasKids) toggleOpen(evt);
+            else if (fnote) this.app.workspace.getLeaf(false).openFile(fnote);
+          };
+
+          if (isOpen) {
+            const kids = sortEntries(childData.entries);
+            if (!kids.length) {
+              const empty = listEl.createDiv({ cls: "ot-fb-empty", text: "Empty folder" });
+              empty.style.paddingLeft = `${28 + (depth + 1) * 18}px`;
+            } else {
+              for (const e of kids) {
+                if (e.kind === "folder") renderListFolder(e.fo, depth + 1);
+                else renderListFile(e.f, depth + 1);
+              }
+            }
+          }
+        };
+
+        if (state.tab === "all") {
+          for (const e of sortEntries(directEntries)) e.kind === "folder" ? renderListFolder(e.fo, 0) : renderListFile(e.f, 0);
+        } else if (state.tab === "folders") {
+          for (const e of sortEntries(directEntries.filter((x) => x.kind === "folder"))) renderListFolder(e.fo, 0);
+        } else if (state.tab === "files") {
+          for (const e of sortEntries(directEntries.filter((x) => x.kind === "file"))) renderListFile(e.f, 0);
+        } else {
+          for (const f of sortList(allNotes, (x) => x.basename, (x) => x.stat?.mtime || 0)) renderListFile(f, 0, true);
+        }
+
+        const addRow = listEl.createDiv("ot-fb-add-row");
+        const addNote = addRow.createDiv("ot-fb-add-btn");
+        setIcon(addNote.createSpan(), "plus");
+        addNote.createSpan({ text: "New note" });
+        addNote.onclick = newNoteAction;
+        const addFold = addRow.createDiv("ot-fb-add-btn");
+        setIcon(addFold.createSpan(), "folder-plus");
+        addFold.createSpan({ text: "New folder" });
+        addFold.onclick = newFolderAction;
+        return;
+      }
+
+      const showContents = state.preview === "contents";
+      const renderFolderCard = (container, fo, opts = {}) => {
+        const card = container.createDiv("ot-card ot-folder-card" + (opts.compact ? " ot-board-card" : ""));
+        const fnote = this.folderNoteOf(fo.path);
+        if (opts.compact) {
+          const head = card.createDiv("ot-bcard-head");
+          const ic = head.createSpan("ot-bcard-icon");
+          const info = this.nearestIconForFolder(fo.path, typeKey);
+          if (info && this.crumbIconInfo(fo.path, null, null)) this.paintResolvedIcon(ic, info, "folder", typeKey ? this.colorFor(typeKey) : "#8E8E93");
+          else setIcon(ic, "folder");
+          head.createSpan({ cls: "ot-bcard-title", text: fo.name });
+          const badge = head.createSpan("ot-fb-kind ot-card-kind-folder");
+          setIcon(badge.createSpan("ot-card-kind-icon"), "folder");
+          badge.createSpan({ text: "Folder" });
+          card.createDiv({ cls: "ot-bcard-sub", text: countStats(fo) });
+        } else {
+          const cover = card.createDiv("ot-card-cover" + (showContents ? " is-contents" : ""));
+          const badge = cover.createDiv("ot-card-kind ot-card-kind-folder");
+          setIcon(badge.createSpan("ot-card-kind-icon"), "folder");
+          badge.createSpan({ text: "Folder" });
+          const drawFallbackList = (boxEl) => {
+            const { entries } = directOf(fo);
+            if (!entries.length) {
+              boxEl.createDiv({ cls: "ot-card-excerpt-empty", text: "Empty folder" });
+              return;
+            }
+            const ul = boxEl.createDiv("ot-card-excerpt-list");
+            for (const e of entries.slice(0, 4)) {
+              const li = ul.createDiv("ot-card-excerpt-li");
+              setIcon(li.createSpan("ot-card-excerpt-li-ic"), e.kind === "folder" ? "folder" : "file-text");
+              li.createSpan({ cls: "ot-card-excerpt-li-tx", text: e.kind === "folder" ? e.fo.name : (e.f.extension === "md" ? e.f.basename : e.f.name) });
+            }
+          };
+          if (showContents) {
+            const ex = cover.createDiv("ot-card-excerpt");
+            if (fnote && fnote.extension === "md") {
+              this.observeExcerpt(ex, fnote, drawFallbackList);
+            } else {
+              drawFallbackList(ex);
+            }
+          } else {
+            const src = fnote ? this.thumbnailFor(fnote) : null;
+            if (src) cover.createEl("img", { attr: { src, loading: "lazy" } });
+            else {
+              const info = this.nearestIconForFolder(fo.path, typeKey);
+              this.paintResolvedIcon(cover.createDiv("ot-card-placeholder"), info, "folder", typeKey ? this.colorFor(typeKey) : "#8E8E93");
+            }
+          }
+          const txt = card.createDiv("ot-card-text");
+          txt.createDiv({ cls: "ot-card-title", text: fo.name });
+          txt.createDiv({ cls: "ot-card-sub", text: countStats(fo) });
+        }
+        card.onclick = (evt) => {
+          if (fnote) this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(fnote);
+          else if (typeKey) openInNav(this.folderKey(typeKey, fo.path));
+        };
+        if (fnote) {
+          card.onmouseover = (evt) => this.app.workspace.trigger("hover-link", {
+            event: evt, source: "preview", hoverParent: view, targetEl: card, linktext: fnote.path,
+          });
+          if (opts.draggable && !Platform.isMobile) {
+            card.draggable = true;
+            card.ondragstart = (e) => { e.dataTransfer.setData("text/ot-fb-card", fnote.path); e.dataTransfer.effectAllowed = "move"; card.addClass("is-dragging"); };
+            card.ondragend = () => card.removeClass("is-dragging");
+          }
+        }
+        return card;
+      };
+
+      const renderFileCard = (container, f, showRelPath = false, opts = {}) => {
+        const card = container.createDiv("ot-card ot-file-card" + (opts.compact ? " ot-board-card" : ""));
+        const km = fileKindMeta(f);
+        let sub = "";
+        if (showRelPath) sub = relLabelFor(f);
+        else if (f.extension !== "md") sub = f.extension.toUpperCase();
+        else sub = this.subtitleFor(f);
+        if (opts.compact) {
+          const head = card.createDiv("ot-bcard-head");
+          const ic = head.createSpan("ot-bcard-icon");
+          const li = this.linkIconFor(f.path, "");
+          if (li) this.paintResolvedIcon(ic, li, km.icon, typeKey ? this.colorFor(typeKey) : "#8E8E93");
+          else setIcon(ic, km.icon);
+          head.createSpan({ cls: "ot-bcard-title", text: f.extension === "md" ? f.basename : f.name });
+          if (f.extension !== "md") {
+            const badge = head.createSpan("ot-fb-kind ot-card-kind-file");
+            badge.createSpan({ text: km.label });
+          }
+          if (sub) card.createDiv({ cls: "ot-bcard-sub", text: sub });
+        } else {
+          const isImgFile = IMG_EXT.includes(f.extension.toLowerCase());
+          const useContents = showContents && f.extension === "md";
+          const cover = card.createDiv("ot-card-cover" + (useContents ? " is-contents" : ""));
+          const badge = cover.createDiv("ot-card-kind ot-card-kind-file");
+          setIcon(badge.createSpan("ot-card-kind-icon"), km.icon);
+          badge.createSpan({ text: km.label });
+          if (useContents) {
+            const ex = cover.createDiv("ot-card-excerpt");
+            this.observeExcerpt(ex, f, (el2) => el2.createDiv({ cls: "ot-card-excerpt-empty", text: "Empty note" }));
+          } else {
+            const src = isImgFile || !showContents ? this.thumbnailFor(f) : null;
+            if (src) cover.createEl("img", { attr: { src, loading: "lazy" } });
+            else {
+              const li = this.linkIconFor(f.path, "");
+              this.paintResolvedIcon(cover.createDiv("ot-card-placeholder"), li, km.icon, typeKey ? this.colorFor(typeKey) : "#8E8E93");
+            }
+          }
+          const txt = card.createDiv("ot-card-text");
+          txt.createDiv({ cls: "ot-card-title", text: f.extension === "md" ? f.basename : f.name });
+          if (sub) txt.createDiv({ cls: "ot-card-sub", text: sub });
+        }
+        card.onclick = (evt) => this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(f);
+        card.onmouseover = (evt) => this.app.workspace.trigger("hover-link", {
+          event: evt, source: "preview", hoverParent: view, targetEl: card, linktext: f.path,
+        });
+        if (opts.draggable && !Platform.isMobile) {
+          card.draggable = true;
+          card.ondragstart = (e) => { e.dataTransfer.setData("text/ot-fb-card", f.path); e.dataTransfer.effectAllowed = "move"; card.addClass("is-dragging"); };
+          card.ondragend = () => card.removeClass("is-dragging");
+        }
+        return card;
+      };
+
+      if (state.view === "board") {
+        const board = box.createDiv("ot-fb-board");
+        const wireDrop = (col, onDropPath) => {
+          col.ondragover = (e) => {
+            if (!e.dataTransfer?.types?.includes("text/ot-fb-card")) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            col.addClass("is-drop-target");
+          };
+          col.ondragleave = (e) => { if (!col.contains(e.relatedTarget)) col.removeClass("is-drop-target"); };
+          col.ondrop = async (e) => {
+            col.removeClass("is-drop-target");
+            const fp = e.dataTransfer?.getData("text/ot-fb-card");
+            if (!fp) return;
+            e.preventDefault();
+            await onDropPath(fp);
+          };
+        };
+
+        if (boardGroup === "folder") {
+          const cols = [];
+          if (!multiRoot && directFiles.length && state.tab !== "folders") {
+            cols.push({
+              title: "In this folder",
+              folder: liveFolder,
+              isRoot: true,
+              entries: sortEntries(directFiles.map((f) => ({ kind: "file", path: f.path, f }))),
+            });
+          }
+          if (state.tab !== "files") {
+            const orderedSubs = sortEntries(subFolders.map((fo) => ({ kind: "folder", path: fo.path, fo }))).map((x) => x.fo);
+            for (const fo of orderedSubs) {
+              const { entries } = directOf(fo);
+              const filtered = state.tab === "folders"
+                ? entries.filter((x) => x.kind === "folder")
+                : state.tab === "files" ? entries.filter((x) => x.kind === "file") : entries;
+              cols.push({ title: fo.name, folder: fo, isRoot: false, entries: sortEntries(filtered) });
+            }
+          }
+          if (!cols.length) {
+            board.createDiv({ cls: "ot-fb-empty", text: "No folders or notes yet." });
+          } else {
+            for (const c of cols) {
+              const col = board.createDiv("ot-fb-col");
+              const head = col.createDiv("ot-fb-col-head");
+              const hic = head.createSpan("ot-fb-col-icon");
+              if (c.isRoot) setIcon(hic, "file-text");
+              else {
+                const info = this.nearestIconForFolder(c.folder.path, typeKey);
+                if (info && this.crumbIconInfo(c.folder.path, null, null)) this.paintResolvedIcon(hic, info, "folder", typeKey ? this.colorFor(typeKey) : "#8E8E93");
+                else setIcon(hic, "folder");
+              }
+              const hTitle = head.createSpan({ cls: "ot-fb-col-title", text: c.title });
+              head.createSpan({ cls: "ot-fb-col-count", text: String(c.entries.length) });
+              if (!c.isRoot) {
+                const fn = this.folderNoteOf(c.folder.path);
+                if (fn) {
+                  head.addClass("is-clickable");
+                  hTitle.setAttr("aria-label", "Open folder note");
+                  head.onclick = (evt) => this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(fn);
+                }
+              }
+              const cards = col.createDiv("ot-fb-col-cards");
+              for (const e of c.entries) {
+                if (e.kind === "folder") renderFolderCard(cards, e.fo, { compact: true });
+                else renderFileCard(cards, e.f, false, { draggable: true, compact: true });
+              }
+              if (!c.entries.length) cards.createDiv({ cls: "ot-fb-col-empty", text: "Empty" });
+              wireDrop(col, async (fp) => {
+                const af = this.app.vault.getAbstractFileByPath(fp);
+                if (!af || !af.extension) return;
+                const dest = normalizePath(`${c.folder.path}/${af.name}`);
+                if (dest === af.path) return;
+                if (this.app.vault.getAbstractFileByPath(dest)) { new Notice("A file with that name already exists there."); return; }
+                await this.app.fileManager.renameFile(af, dest);
+                draw();
+              });
+              const foot = col.createDiv("ot-fb-col-add");
+              setIcon(foot.createSpan(), "plus");
+              foot.createSpan({ text: "New note" });
+              foot.onclick = () => this.newNoteIn(c.folder.path);
+            }
+          }
+        } else {
+          // Group by frontmatter property
+          const propName = boardGroup.slice(5);
+          const groupMap = new Map();
+          const noVal = `No ${propName}`;
+          const addToCol = (val, item) => {
+            const k = val || noVal;
+            if (!groupMap.has(k)) groupMap.set(k, []);
+            groupMap.get(k).push(item);
+          };
+          const propOf = (f) => {
+            const raw = this.app.metadataCache.getFileCache(f)?.frontmatter?.[propName];
+            if (raw == null || raw === "") return "";
+            if (Array.isArray(raw)) {
+              const first = raw.map((x) => cleanLink(String(x ?? "").trim())).filter(Boolean)[0];
+              return first || "";
+            }
+            return cleanLink(String(raw).trim());
+          };
+          const items = [];
+          if (state.tab === "folders") {
+            for (const fo of subFolders) items.push({ kind: "folder", fo, f: this.folderNoteOf(fo.path) });
+          } else if (state.tab === "files") {
+            for (const f of directFiles) items.push({ kind: "file", f });
+          } else if (state.tab === "all-notes") {
+            for (const f of allNotes) items.push({ kind: "file", f });
+          } else {
+            // "all": show subfolders (grouped by their folder-note's property) when subfolders carry the property, else all notes
+            const subHaveProp = subFolders.some((fo) => {
+              const fn = this.folderNoteOf(fo.path);
+              return fn && !!propOf(fn);
+            });
+            if (subHaveProp) {
+              for (const fo of subFolders) items.push({ kind: "folder", fo, f: this.folderNoteOf(fo.path) });
+              for (const f of directFiles) items.push({ kind: "file", f });
+            } else {
+              for (const f of allNotes) items.push({ kind: "file", f });
+            }
+          }
+          for (const it of items) addToCol(it.f ? propOf(it.f) : "", it);
+          const colKeys = [...groupMap.keys()].sort((a, b) => (a === noVal) - (b === noVal) || a.localeCompare(b, undefined, { numeric: true }));
+          if (!colKeys.length) {
+            board.createDiv({ cls: "ot-fb-empty", text: "No items to group." });
+          } else {
+            for (const ck of colKeys) {
+              const colItems = sortList(groupMap.get(ck), (it) => it.kind === "folder" ? it.fo.name : it.f.basename, (it) => it.f?.stat?.mtime || 0);
+              const col = board.createDiv("ot-fb-col");
+              const head = col.createDiv("ot-fb-col-head");
+              const colColor = ck !== noVal ? this.propChipColor(propName, ck) : null;
+              if (colColor) {
+                const pill = head.createSpan({ cls: "ot-prop-chip has-color ot-fb-col-pill", text: ck });
+                pill.style.setProperty("--ot-chip-color", colColor);
+              } else {
+                setIcon(head.createSpan("ot-fb-col-icon"), ck === noVal ? "circle-dashed" : "tag");
+                head.createSpan({ cls: "ot-fb-col-title", text: ck });
+              }
+              head.createSpan({ cls: "ot-fb-col-count", text: String(colItems.length) });
+              const cards = col.createDiv("ot-fb-col-cards");
+              for (const it of colItems) {
+                if (it.kind === "folder") renderFolderCard(cards, it.fo, { draggable: !!it.f, compact: true });
+                else renderFileCard(cards, it.f, state.tab === "all-notes", { draggable: it.f.extension === "md", compact: true });
+              }
+              wireDrop(col, async (fp) => {
+                const af = this.app.vault.getAbstractFileByPath(fp);
+                if (!af || af.extension !== "md") return;
+                await this.app.fileManager.processFrontMatter(af, (fm) => {
+                  if (ck === noVal) delete fm[propName];
+                  else fm[propName] = Array.isArray(fm[propName]) ? [ck] : ck;
+                });
+                window.setTimeout(() => draw(), 120);
+              });
+              const foot = col.createDiv("ot-fb-col-add");
+              setIcon(foot.createSpan(), "plus");
+              foot.createSpan({ text: "New note" });
+              foot.onclick = () => {
+                const prefill = ck === noVal ? {} : { [propName]: ck };
+                if (typeKey) this.createObject(sidebarKey || typeKey, prefill, { here: !multiRoot });
+                else this.newNoteIn(liveFolder.path);
+              };
+            }
+          }
+        }
+
+        const addRow = box.createDiv("ot-fb-add-row");
+        const addNote = addRow.createDiv("ot-fb-add-btn");
+        setIcon(addNote.createSpan(), "plus");
+        addNote.createSpan({ text: "New note" });
+        addNote.onclick = newNoteAction;
+        const addFold = addRow.createDiv("ot-fb-add-btn");
+        setIcon(addFold.createSpan(), "folder-plus");
+        addFold.createSpan({ text: "New folder" });
+        addFold.onclick = newFolderAction;
+        return;
+      }
+
+      const body = box.createDiv("ot-rel-grid");
+      if (state.tab === "all") {
+        for (const e of sortEntries(directEntries)) e.kind === "folder" ? renderFolderCard(body, e.fo) : renderFileCard(body, e.f);
+      } else if (state.tab === "folders") {
+        for (const e of sortEntries(directEntries.filter((x) => x.kind === "folder"))) renderFolderCard(body, e.fo);
+      } else if (state.tab === "files") {
+        for (const e of sortEntries(directEntries.filter((x) => x.kind === "file"))) renderFileCard(body, e.f);
+      } else {
+        for (const f of sortList(allNotes, (x) => x.basename, (x) => x.stat?.mtime || 0)) renderFileCard(body, f, true);
+      }
+
+      const addRow = box.createDiv("ot-fb-add-row");
+      const addNote = addRow.createDiv("ot-fb-add-btn");
+      setIcon(addNote.createSpan(), "plus");
+      addNote.createSpan({ text: "New note" });
+      addNote.onclick = newNoteAction;
+      const addFold = addRow.createDiv("ot-fb-add-btn");
+      setIcon(addFold.createSpan(), "folder-plus");
+      addFold.createSpan({ text: "New folder" });
+      addFold.onclick = newFolderAction;
+    };
+
+    wrap.redraw = draw;
+    header._otFolderBox = wrap;
+    draw();
   }
 
   /** which properties a note shows under its title: from its types' settings (show / show when filled) */
   propDisplayFor(file) {
     const out = new Map();
     for (const k of [this.typeOfFile(file), ...this.typesOfFile(file)]) {
-      for (const [name, mode] of Object.entries(this.settings.types[k]?.propDisplay || {})) if (!out.has(name) && mode !== "hide") out.set(name, mode);
+      for (const [name, mode] of Object.entries(this.settings.types[k]?.propDisplay || {})) if (!out.has(name) && mode !== "hide" && !this.isHiddenProp(name)) out.set(name, mode);
     }
     return out;
   }
   /** the properties box under the title: chosen properties (always), or every property when opened from the chip; values render as markdown and edit in place */
   renderPropBox(header, file, fm0, view) {
     const wrap = header.createDiv("ot-propbox-wrap");
+    // keep clicks and keys inside the box away from the editor around it (it would take the focus / the keystrokes)
+    for (const t of ["mousedown", "keydown", "keyup", "beforeinput", "input", "paste", "cut", "copy"]) wrap.addEventListener(t, (e) => e.stopPropagation());
     const tf = this.settings.propertiesView !== "obsidian";
     const isEmpty = (v) => v == null || v === "" || (Array.isArray(v) && !v.filter((x) => x != null && x !== "").length);
     const draw = () => {
@@ -2833,8 +4629,8 @@ class TypefoldPlugin extends Plugin {
       const pinned = this.propDisplayFor(file);
       const expanded = tf && this.propsOpen?.has(file.path);
       const names = expanded
-        ? [...new Set([...pinned.keys(), ...Object.keys(fm).filter((k) => k !== "position")])]
-        : [...pinned].filter(([n, m]) => !(m === "filled" && isEmpty(fm[n]))).map(([n]) => n);
+        ? [...new Set([...pinned.keys(), ...Object.keys(fm).filter((k) => k !== "position")])].filter((k) => !this.isHiddenProp(k))
+        : [...pinned].filter(([n, m]) => !this.isHiddenProp(n) && !(m === "filled" && isEmpty(fm[n]))).map(([n]) => n);
       if (!names.length && !expanded) return;
       const box = wrap.createDiv("ot-propbox" + (expanded ? " is-expanded" : ""));
       names.forEach((name, i) => this.propRow(box, file, name, fm[name], { expanded, redraw: draw, view, names, index: i }));
@@ -2846,6 +4642,18 @@ class TypefoldPlugin extends Plugin {
           const k = inp.value.trim();
           if (e.key !== "Enter" || e.isComposing || !k) return;
           e.preventDefault();
+          if (this.isTypeProp(k)) {
+            inp.value = "";
+            const anchor = header.querySelector(".ot-type-chips");
+            if (anchor) this.openTypePopover(anchor, file);
+            return;
+          }
+          if (this.settings.enableNoteStyle !== false && this.isCssClassProp(k)) {
+            inp.value = "";
+            const anchor = header.querySelector(".ot-style-btn");
+            if (anchor) this.openNoteStylePopover(anchor, file);
+            return;
+          }
           await this.app.fileManager.processFrontMatter(file, (f) => { if (!(k in f)) f[k] = null; });
           this._focusProp = { path: file.path, name: k };
         };
@@ -2855,15 +4663,301 @@ class TypefoldPlugin extends Plugin {
     header._otPropBox = wrap;
     draw();
   }
+  propChipKey(propName, item) {
+    const pLow = String(propName || "").trim().toLowerCase();
+    let v = cleanLink(String(item ?? "")).trim();
+    if (pLow === "tags" || pLow === "tag") v = v.replace(/^#/, "");
+    return `${pLow === "tag" ? "tags" : pLow}::${v.toLowerCase()}`;
+  }
+  prettyPropsPlugin() {
+    const pl = this.app.plugins?.plugins?.["pretty-properties"];
+    return pl?.settings ? pl : null;
+  }
+  static hexToHsl(hex) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || "").trim());
+    if (!m) return null;
+    const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    let h = 0, s = 0, l = (max + min) / 2;
+    if (d) {
+      s = d / (1 - Math.abs(2 * l - 1));
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h = Math.round(h * 60);
+      if (h < 0) h += 360;
+    }
+    return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
+  }
+  static hslToHex(h, s, l) {
+    s /= 100; l /= 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) [r, g, b] = [c, x, 0];
+    else if (h < 120) [r, g, b] = [x, c, 0];
+    else if (h < 180) [r, g, b] = [0, c, x];
+    else if (h < 240) [r, g, b] = [0, x, c];
+    else if (h < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    const toHex = (v) => Math.round((v + m) * 255).toString(16).padStart(2, "0");
+    return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+  }
+  ppNamedToCss(name) {
+    const NAMED = new Set(["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink"]);
+    if (NAMED.has(name)) return `rgb(var(--color-${name}-rgb))`;
+    if (name === "accent") return "var(--interactive-accent)";
+    return null;
+  }
+  ppSwatchName(label) {
+    const l = String(label || "").trim().toLowerCase();
+    const map = { red: "red", rose: "red", wine: "red", orange: "orange", peach: "orange", yellow: "yellow", butter: "yellow", green: "green", mint: "green", teal: "cyan", cyan: "cyan", sky: "blue", blue: "blue", indigo: "purple", purple: "purple", lilac: "purple", pink: "pink", blush: "pink" };
+    return map[l] || null;
+  }
+  _ppLowerMap(obj) {
+    if (!obj || typeof obj !== "object") return null;
+    const wm = (this._ppKeyCache ||= new WeakMap());
+    const keys = Object.keys(obj);
+    let rec = wm.get(obj);
+    if (!rec || rec.size !== keys.length) {
+      const m = new Map();
+      for (const k of keys) m.set(k.toLowerCase(), k);
+      rec = { size: keys.length, m };
+      wm.set(obj, rec);
+    }
+    return rec.m;
+  }
+  ppReadChipColor(propName, item) {
+    const pp = this.prettyPropsPlugin();
+    const all = pp?.settings?.propertyColors;
+    if (!pp || !propName) return null;
+    const pLow = String(propName).trim().toLowerCase();
+    const resolveColor = (entry) => {
+      const pc = entry?.pillColor;
+      if (!pc || pc === "default" || pc === "none") return null;
+      if (typeof pc === "string") return this.ppNamedToCss(pc) || (/^#|^rgb|^hsl/i.test(pc) ? pc : null);
+      if (typeof pc === "object" && pc.h != null && pc.s != null && pc.l != null) {
+        return TypefoldPlugin.hslToHex(Number(pc.h), Number(pc.s), Number(pc.l));
+      }
+      return null;
+    };
+    const raw = String(item ?? "").trim();
+    const clean = cleanLink(raw).trim();
+    const noHash = clean.replace(/^#/, "");
+    const cands = [raw, clean, noHash];
+    const lookupIn = (bucket) => {
+      if (!bucket) return null;
+      for (const c of cands) if (c && bucket[c]) return bucket[c];
+      const lm = this._ppLowerMap(bucket);
+      if (lm) {
+        for (const c of cands) {
+          const hit = c && lm.get(c.toLowerCase());
+          if (hit && bucket[hit]) return bucket[hit];
+        }
+      }
+      return null;
+    };
+    if (all) {
+      const pKey = propName in all ? propName : this._ppLowerMap(all)?.get(pLow);
+      if (pKey && all[pKey]) {
+        const col = resolveColor(lookupIn(all[pKey]));
+        if (col) return col;
+      }
+    }
+    if ((pLow === "tags" || pLow === "tag") && pp.settings.tagColors) {
+      const col = resolveColor(lookupIn(pp.settings.tagColors));
+      if (col) return col;
+    }
+    return null;
+  }
+  async ppWriteChipColor(propName, item, color, ppName = null) {
+    const pp = this.prettyPropsPlugin();
+    if (!pp || !propName) return;
+    const all = (pp.settings.propertyColors ||= {});
+    const pLow = String(propName).trim().toLowerCase();
+    const canonical = this.app.metadataTypeManager?.getPropertyInfo?.(pLow)?.name
+      || Object.keys(all).find((k) => k.toLowerCase() === pLow)
+      || propName;
+    const bucket = (all[canonical] ||= {});
+    const clean = cleanLink(String(item ?? "")).trim();
+    const vBase = pLow === "tags" ? clean.replace(/^#/, "") : clean;
+    const vKey = Object.keys(bucket).find((k) => k.toLowerCase() === vBase.toLowerCase()) || vBase;
+    if (!color) {
+      if (bucket[vKey]) {
+        if (bucket[vKey].textColor && bucket[vKey].textColor !== "default") bucket[vKey].pillColor = "default";
+        else delete bucket[vKey];
+      }
+    } else {
+      const existing = bucket[vKey] || { textColor: "default" };
+      const pillVal = ppName || TypefoldPlugin.hexToHsl(color) || color;
+      bucket[vKey] = { ...existing, pillColor: pillVal };
+    }
+    try {
+      await pp.saveSettings?.();
+      for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+        const rendered = leaf.view?.metadataEditor?.rendered;
+        if (Array.isArray(rendered)) for (const r of rendered) try { r.renderProperty?.(r.entry, true); } catch (e) {}
+      }
+      this.app.workspace.trigger("layout-change");
+    } catch (e) { console.warn("[typefold] pretty-properties sync failed", e); }
+  }
+  propChipColor(propName, item) {
+    const ppCol = this.ppReadChipColor(propName, item);
+    if (ppCol) return ppCol;
+    return this.settings.propChipColors?.[this.propChipKey(propName, item)] || null;
+  }
+  async setPropChipColor(propName, item, color, ppName = null) {
+    this.settings.propChipColors ||= {};
+    const k = this.propChipKey(propName, item);
+    if (color) this.settings.propChipColors[k] = ppName ? (this.ppNamedToCss(ppName) || color) : color;
+    else delete this.settings.propChipColors[k];
+    await this.saveData(this.settings);
+    await this.ppWriteChipColor(propName, item, color, ppName);
+    this.bumpDeco();
+    this.decorateAll();
+    if (String(propName || "").trim().toLowerCase() === "tags") this.refreshViews();
+  }
+  existingPropValues(propName, limit = 24) {
+    const low = String(propName || "").toLowerCase();
+    const cache = (this._propValCache ||= new Map());
+    if (cache.has(low)) return cache.get(low).slice(0, limit);
+    const counts = new Map();
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
+      if (!fm) continue;
+      let raw = fm[propName];
+      if (raw === undefined) {
+        const matchKey = Object.keys(fm).find((k) => k.toLowerCase() === low);
+        if (matchKey) raw = fm[matchKey];
+      }
+      if (raw == null || raw === "") continue;
+      const arr = Array.isArray(raw) ? raw : [raw];
+      for (const v of arr) {
+        const s = String(v ?? "").trim();
+        if (s) counts.set(s, (counts.get(s) || 0) + 1);
+      }
+    }
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map((x) => x[0]);
+    cache.set(low, sorted);
+    return sorted.slice(0, limit);
+  }
+  closePropChipPopover() {
+    if (!this._chipPop) return;
+    this._chipPop.cleanup();
+    this._chipPop = null;
+  }
+  openPropChipPopover(anchorEl, propName, item, { onRemove, onEditRaw } = {}) {
+    if (this._chipPop?.anchor === anchorEl) { this.closePropChipPopover(); return; }
+    this.closePropChipPopover();
+    const pop = document.body.createDiv("ot-type-popover ot-chip-color-pop");
+    let cur = this.propChipColor(propName, item) || "";
+    const draw = () => {
+      pop.empty();
+      const head = pop.createDiv("ot-chip-pop-head");
+      const preview = head.createSpan({ cls: "ot-prop-chip" + (cur ? " has-color" : ""), text: cleanLink(item) });
+      if (cur) preview.style.setProperty("--ot-chip-color", cur);
+      const swWrap = pop.createDiv("ot-chip-pop-swatches");
+      const defSw = swWrap.createDiv("ot-chip-sw ot-chip-sw-default" + (!cur ? " is-selected" : ""));
+      setIcon(defSw, "ban");
+      defSw.setAttr("aria-label", "Default color");
+      defSw.onclick = async () => {
+        cur = "";
+        await this.setPropChipColor(propName, item, null);
+        this.closePropChipPopover();
+      };
+      for (const c of paletteColors(this.settings.palette)) {
+        const ppName = this.ppSwatchName(c.name);
+        const ppCss = ppName && this.ppNamedToCss(ppName);
+        const isSel = cur.toLowerCase() === c.hex.toLowerCase() || (ppCss && cur.toLowerCase() === ppCss.toLowerCase());
+        const sw = swWrap.createDiv("ot-chip-sw" + (isSel ? " is-selected" : ""));
+        sw.style.setProperty("--ot-sw-color", c.hex);
+        sw.setAttr("aria-label", c.name);
+        sw.onclick = async () => {
+          cur = ppCss || c.hex;
+          await this.setPropChipColor(propName, item, c.hex, ppName);
+          this.closePropChipPopover();
+        };
+      }
+      const customRow = pop.createDiv("ot-chip-pop-custom");
+      const lbl = customRow.createEl("label", { cls: "ot-chip-pop-custom-lbl" });
+      lbl.createSpan({ text: "Custom" });
+      const inp = lbl.createEl("input", { type: "color", value: /^#[0-9a-f]{6}$/i.test(cur) ? cur : "#007AFF" });
+      const hexOut = customRow.createSpan({ cls: "ot-chip-pop-hex", text: /^#/.test(cur) ? cur : (cur ? "Theme" : "Default") });
+      inp.oninput = () => {
+        cur = inp.value;
+        hexOut.setText(cur);
+        preview.addClass("has-color");
+        preview.style.setProperty("--ot-chip-color", cur);
+      };
+      inp.onchange = async () => {
+        cur = inp.value;
+        await this.setPropChipColor(propName, item, cur, null);
+      };
+      if (onEditRaw || onRemove) {
+        const acts = pop.createDiv("ot-chip-pop-acts");
+        if (onEditRaw) {
+          const eb = acts.createDiv("ot-chip-pop-act");
+          setIcon(eb.createSpan(), "pencil");
+          eb.createSpan({ text: "Edit as text" });
+          eb.onclick = () => { this.closePropChipPopover(); onEditRaw(); };
+        }
+        if (onRemove) {
+          const rb = acts.createDiv("ot-chip-pop-act is-danger");
+          setIcon(rb.createSpan(), "trash-2");
+          rb.createSpan({ text: "Remove" });
+          rb.onclick = () => { this.closePropChipPopover(); onRemove(); };
+        }
+      }
+    };
+    draw();
+
+    const r = anchorEl.getBoundingClientRect();
+    const pw = 232;
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - pw - 8));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${r.bottom + 6}px`;
+    window.requestAnimationFrame(() => {
+      if (!pop.isConnected) return;
+      const pr = pop.getBoundingClientRect();
+      if (pr.bottom > window.innerHeight - 8) pop.style.top = `${Math.max(8, r.top - pr.height - 6)}px`;
+    });
+
+    const onDown = (e) => {
+      if (pop.contains(e.target) || anchorEl.contains(e.target)) return;
+      this.closePropChipPopover();
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); this.closePropChipPopover(); } };
+    const leafRef = this.app.workspace.on("active-leaf-change", () => this.closePropChipPopover());
+    window.setTimeout(() => {
+      document.addEventListener("mousedown", onDown, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
+    this._chipPop = {
+      anchor: anchorEl,
+      cleanup: () => {
+        pop.remove();
+        document.removeEventListener("mousedown", onDown, true);
+        document.removeEventListener("keydown", onKey, true);
+        this.app.workspace.offref(leafRef);
+      },
+    };
+  }
+
   /** one property row; click the value to edit it (links still open), checkboxes toggle right away */
   propRow(box, file, name, value, { expanded, redraw, view, names = [name], index = 0 }) {
-    const type = this.app.metadataTypeManager?.getAssignedType?.(name) || this.inferPropType(name);
+    const type = this.resolvedPropType(name);
+    const isList = type === "multitext" || type === "tags" || type === "aliases" || Array.isArray(value);
     const row = box.createDiv("ot-propbox-row");
     const nameEl = row.createDiv({ cls: "ot-propbox-name", text: name });
     nameEl.setAttr("aria-label", `${type} · drag to reorder, right-click for options`);
     const val = row.createDiv("ot-propbox-value");
     // right-click: rename, type, visibility, move, remove
-    const menu = (evt) => { evt.preventDefault(); this.propMenu(evt, file, name, type, names, index); };
+    const menu = (evt) => {
+      if (evt.target.closest?.(".ot-prop-chip")) return;
+      evt.preventDefault();
+      this.propMenu(evt, file, name, type, names, index);
+    };
     nameEl.oncontextmenu = menu;
     val.addEventListener("contextmenu", menu);
     // drag a property's name onto another row to move it there
@@ -2892,18 +4986,218 @@ class TypefoldPlugin extends Plugin {
         f[name] = v === "" || (Array.isArray(v) && !v.length) ? null : v;
       });
     };
+    const saveList = async (arr) => {
+      const cleaned = arr.map((x) => String(x ?? "").trim()).filter(Boolean);
+      await this.app.fileManager.processFrontMatter(file, (f) => {
+        f[name] = cleaned.length ? cleaned : null;
+      });
+    };
     const isEmpty = value == null || value === "" || (Array.isArray(value) && !value.length);
     if (type === "checkbox") {
       const cb = val.createEl("input", { type: "checkbox" });
       cb.checked = value === true || value === "true";
       cb.onchange = () => save(cb.checked ? "true" : "false");
+    } else if (isList) {
+      let curItems = Array.isArray(value)
+        ? value.map((x) => String(x ?? "").trim()).filter(Boolean)
+        : (value == null || value === "" ? [] : [String(value).trim()]);
+      const editRaw = () => {
+        val.empty();
+        val.removeClass("is-empty");
+        const inp = val.createEl("textarea", { cls: "ot-propbox-input ot-propbox-textarea", attr: { rows: "2", placeholder: "item, item…" } });
+        const start = curItems.join(", ");
+        inp.value = start;
+        const grow = () => { inp.style.height = "auto"; inp.style.height = Math.min(inp.scrollHeight + 2, 8 * 21 + 12) + "px"; };
+        inp.addEventListener("input", grow);
+        let done = false;
+        const finish = async (keep) => {
+          if (done) return;
+          done = true;
+          if (keep && inp.value !== start) await saveList(inp.value.split(",").map((s) => s.trim()).filter(Boolean));
+          else showChips();
+        };
+        inp.onkeydown = (e) => {
+          if (e.key === "Enter" && !e.isComposing && !e.shiftKey) { e.preventDefault(); finish(true); }
+          if (e.key === "Escape") { e.preventDefault(); finish(false); }
+        };
+        inp.onblur = () => finish(true);
+        window.setTimeout(() => { inp.focus(); grow(); inp.setSelectionRange(inp.value.length, inp.value.length); }, 0);
+      };
+      const showChips = (autoFocusAdd = false) => {
+        val.empty();
+        val.toggleClass("is-empty", !curItems.length && !autoFocusAdd);
+        const chipsEl = val.createDiv("ot-prop-chips");
+        curItems.forEach((item, idx) => {
+          const col = this.propChipColor(name, item);
+          const chip = chipsEl.createSpan("ot-prop-chip" + (col ? " has-color" : ""));
+          if (col) chip.style.setProperty("--ot-chip-color", col);
+          const wlMatch = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(item);
+          if (wlMatch) {
+            const target = wlMatch[1], labelText = wlMatch[2] || target.split("/").pop();
+            if (this.settings.linkIcons) {
+              const li = this.linkIconFor(target, file.path);
+              const ic = li && this.renderLinkIconSpan(li);
+              if (ic) chip.appendChild(ic);
+            }
+            const a = chip.createEl("a", { cls: "internal-link ot-prop-chip-link", text: labelText, attr: { "data-href": target } });
+            a.onclick = (e) => {
+              e.preventDefault(); e.stopPropagation();
+              this.app.workspace.openLinkText(target, file.path, Keymap.isModEvent(e));
+            };
+          } else {
+            const txt = type === "tags" && !item.startsWith("#") ? "#" + item : item;
+            const span = chip.createSpan({ cls: "ot-prop-chip-text" + (type === "tags" ? " ot-prop-chip-link" : ""), text: txt });
+            if (type === "tags") {
+              span.onclick = (e) => {
+                e.preventDefault(); e.stopPropagation();
+                this.openTagView(item, Keymap.isModEvent(e));
+              };
+            }
+          }
+          const removeThis = async () => {
+            const next = curItems.filter((_, j) => j !== idx);
+            curItems = next;
+            await saveList(next);
+          };
+          const openColor = (e) => {
+            e.preventDefault(); e.stopPropagation();
+            this.openPropChipPopover(chip, name, item, { onRemove: removeThis, onEditRaw: editRaw });
+          };
+          chip.setAttr("aria-label", "Right-click to change color");
+          chip.oncontextmenu = openColor;
+          const x = chip.createSpan("ot-prop-chip-x");
+          setIcon(x, "x");
+          x.setAttr("aria-label", `Remove “${cleanLink(item)}”`);
+          x.onclick = (e) => { e.stopPropagation(); removeThis(); };
+        });
+
+        const openAddInput = () => {
+          if (chipsEl.querySelector(".ot-prop-chip-input")) return;
+          addBtn.remove();
+          val.removeClass("is-empty");
+          const inpWrap = chipsEl.createSpan("ot-prop-chip-inpwrap");
+          const inp = inpWrap.createEl("input", { cls: "ot-prop-chip-input", type: "text", attr: { placeholder: "Select or create…" } });
+          let sugPop = null;
+          let keepOpen = false;
+          const closeSug = () => { sugPop?.remove(); sugPop = null; };
+          const allVals = this.existingPropValues(name, 40);
+          const toggleItem = async (mv) => {
+            const idx = curItems.findIndex((x) => x.toLowerCase() === mv.toLowerCase());
+            if (idx >= 0) curItems = curItems.filter((_, j) => j !== idx);
+            else curItems = [...curItems, mv];
+            keepOpen = true;
+            await saveList(curItems);
+            // keep picker open for quick multi-select
+            if (!inp.isConnected) return;
+            inp.value = "";
+            renderSug();
+            inp.focus();
+            keepOpen = false;
+          };
+          const addValue = async (raw) => {
+            const parts = String(raw || "").split(",").map((s) => s.trim()).filter(Boolean);
+            if (!parts.length) return;
+            const existingLow = new Set(curItems.map((x) => x.toLowerCase()));
+            const added = parts.filter((s) => !existingLow.has(s.toLowerCase()));
+            if (!added.length) { inp.value = ""; return; }
+            curItems = [...curItems, ...added];
+            closeSug();
+            await saveList(curItems);
+          };
+          const renderSug = () => {
+            closeSug();
+            const q = inp.value.trim();
+            const ql = q.toLowerCase();
+            const curSet = new Set(curItems.map((x) => x.toLowerCase()));
+            const combined = [...new Set([...curItems, ...allVals])];
+            const matches = combined.filter((v) => !ql || v.toLowerCase().includes(ql)).slice(0, 14);
+            const exact = q && combined.some((v) => v.toLowerCase() === ql);
+            if (!matches.length && !q) return;
+            sugPop = document.body.createDiv("ot-type-popover ot-chip-sug-pop");
+            sugPop.createDiv({ cls: "ot-type-pop-head", text: "Select options" });
+            for (const mv of matches) {
+              const selected = curSet.has(mv.toLowerCase());
+              const row2 = sugPop.createDiv("ot-chip-sug-row" + (selected ? " is-selected" : ""));
+              const c = this.propChipColor(name, mv);
+              const pill = row2.createSpan({ cls: "ot-prop-chip" + (c ? " has-color" : ""), text: cleanLink(mv) });
+              if (c) pill.style.setProperty("--ot-chip-color", c);
+              if (selected) setIcon(row2.createSpan("ot-chip-sug-check"), "check");
+              row2.onmousedown = (e) => {
+                if (e.button === 2) return;
+                e.preventDefault();
+                toggleItem(mv);
+              };
+              row2.oncontextmenu = (e) => {
+                e.preventDefault(); e.stopPropagation();
+                closeSug();
+                this.openPropChipPopover(val, name, mv);
+              };
+            }
+            if (q && !exact) {
+              const cr = sugPop.createDiv("ot-chip-sug-row ot-chip-sug-create");
+              cr.createSpan({ cls: "ot-chip-sug-create-lbl", text: "Create" });
+              cr.createSpan({ cls: "ot-prop-chip", text: q });
+              cr.onmousedown = (e) => { e.preventDefault(); addValue(q); };
+            }
+            const ir = inp.getBoundingClientRect();
+            const pw = 230;
+            sugPop.style.left = `${Math.max(8, Math.min(ir.left, window.innerWidth - pw - 8))}px`;
+            sugPop.style.top = `${ir.bottom + 4}px`;
+            window.requestAnimationFrame(() => {
+              if (!sugPop?.isConnected) return;
+              const pr = sugPop.getBoundingClientRect();
+              if (pr.bottom > window.innerHeight - 8) sugPop.style.top = `${Math.max(8, ir.top - pr.height - 4)}px`;
+            });
+          };
+          inp.oninput = renderSug;
+          inp.onfocus = renderSug;
+          inp.onkeydown = async (e) => {
+            if (e.key === "Enter" && !e.isComposing) {
+              e.preventDefault();
+              if (inp.value.trim()) await addValue(inp.value);
+              else { closeSug(); showChips(); }
+            } else if (e.key === "Escape") {
+              e.preventDefault(); closeSug(); showChips();
+            } else if (e.key === "Backspace" && !inp.value && curItems.length) {
+              e.preventDefault();
+              curItems = curItems.slice(0, -1);
+              closeSug();
+              await saveList(curItems);
+            }
+          };
+          inp.onblur = () => {
+            window.setTimeout(async () => {
+              if (keepOpen) return;
+              closeSug();
+              if (inp.value.trim()) await addValue(inp.value);
+              else if (inpWrap.isConnected) showChips();
+            }, 140);
+          };
+          window.setTimeout(() => inp.focus(), 0);
+        };
+
+        const addBtn = chipsEl.createSpan("ot-prop-chip-add");
+        setIcon(addBtn, "plus");
+        addBtn.setAttr("aria-label", `Add to ${name}`);
+        addBtn.onclick = (e) => { e.stopPropagation(); openAddInput(); };
+        if (autoFocusAdd) openAddInput();
+      };
+      showChips();
+      val.addClass("is-editable", "is-list-val");
+      val.onclick = (e) => {
+        if (e.target.closest(".ot-prop-chip, .ot-prop-chip-add, input, textarea")) return;
+        val.querySelector(".ot-prop-chip-add")?.click();
+      };
+      if (this._focusProp?.path === file.path && this._focusProp?.name === name) { this._focusProp = null; showChips(true); }
     } else {
       const show = () => {
         val.empty();
         val.toggleClass("is-empty", isEmpty);
         if (isEmpty) { val.setText("Empty"); return; }
         const md = Array.isArray(value) ? value.map((x) => String(x ?? "")).join(", ") : value && typeof value === "object" ? JSON.stringify(value) : String(value);
-        try { MarkdownRenderer.render(this.app, md, val, file.path, view || this); } catch (e) { val.setText(md); }
+        // every line break in the value shows as one (Markdown would join single lines)
+        const shown = md.replace(/\r\n?/g, "\n").replace(/([^\n])\n(?!\n)/g, "$1  \n");
+        try { MarkdownRenderer.render(this.app, shown, val, file.path, view || this); } catch (e) { val.setText(md); }
       };
       const edit = () => {
         val.empty();
@@ -2942,7 +5236,7 @@ class TypefoldPlugin extends Plugin {
           if (a.hasClass("internal-link")) { e.preventDefault(); this.app.workspace.openLinkText(a.getAttr("data-href") || a.getText(), file.path, Keymap.isModEvent(e)); }
           return;
         }
-        if (!val.querySelector("input")) edit();
+        if (!val.querySelector("input, textarea")) edit();
       };
       if (this._focusProp?.path === file.path && this._focusProp?.name === name) { this._focusProp = null; edit(); }
     }
@@ -3162,31 +5456,43 @@ class TypefoldPlugin extends Plugin {
     draw();
   }
 
-  updateStatus() {
-    const el = this.statusEl;
-    if (!el) return;
-    el.empty();
-    const file = this.app.workspace.getActiveFile();
-    if (!file || file.extension !== "md") return;
-    const bl = this.backlinksOf(file).length;
-    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter || {};
-    const np = Object.keys(fm).filter((k) => k !== "position").length;
-    el.createSpan({ cls: "ot-status-item", text: `${bl} backlink${bl === 1 ? "" : "s"}` });
-    const p = el.createSpan({ cls: "ot-status-item ot-status-props", text: `${np} propert${np === 1 ? "y" : "ies"}` });
-    p.setAttr("aria-label", this.propsVisible ? "Hide properties" : "Show properties");
-    p.onclick = () => this.toggleProps();
-  }
-
   /* ───────── link type icons ───────── */
+  /** resolve the most specific icon for a linked file: note's own icon → deepest folder along its path with an icon → its object type */
   linkIconFor(linktext, sourcePath) {
     const id = sourcePath + "\u0000" + linktext;
     const m = (this._linkInfo ||= new Map());
     if (m.has(id)) return m.get(id);
     const dest = this.app.metadataCache.getFirstLinkpathDest(linktext.split(/[#^|]/)[0], sourcePath);
-    const key = dest && this.typeOfFile(dest);
-    const info = key ? { icon: this.iconFor(key), color: this.colorFor(key), key } : null;
+    if (!dest) { m.set(id, null); return null; }
+    const key = this.typeOfFile(dest);
+    const fallbackColor = key ? this.colorFor(key) : NO_COLOR;
+    let info = null;
+    const own = this.crumbIconInfo(null, dest);
+    if (own) info = own.iconize ? { iconize: own.iconize, color: own.iconize.color || fallbackColor, key } : { icon: own.icon, color: own.color || fallbackColor, key };
+    if (!info) {
+      for (let fo = dest.parent; fo && fo.path && fo.path !== "/"; fo = fo.parent) {
+        const fi = this.crumbIconInfo(fo.path, null, null);
+        if (fi) {
+          info = fi.iconize ? { iconize: fi.iconize, color: fi.iconize.color || fallbackColor, key } : { icon: fi.icon, color: fi.color || fallbackColor, key };
+          break;
+        }
+      }
+    }
+    if (!info && key) info = { icon: this.iconFor(key), color: this.colorFor(key), key };
     m.set(id, info);
     return info;
+  }
+
+  renderLinkIconSpan(info) {
+    const s = createSpan("ot-link-icon");
+    if (info.iconize) {
+      if (!this.drawIconize(s, info.iconize)) return null;
+      return s;
+    }
+    s.toggleClass("ot-link-icon-img", isImageIcon(info.icon));
+    s.style.setProperty("--ot-color", info.color);
+    setIcon(s, info.icon, info.color);
+    return s;
   }
 
   addLinkIconsToDom(el, sourcePath) {
@@ -3194,10 +5500,8 @@ class TypefoldPlugin extends Plugin {
       if (a.querySelector(".ot-link-icon")) return;
       const info = this.linkIconFor(a.getAttr("data-href") || a.textContent, sourcePath);
       if (!info) return;
-      const s = createSpan("ot-link-icon");
-      s.style.setProperty("--ot-color", info.color);
-      setIcon(s, info.icon);
-      a.prepend(s);
+      const s = this.renderLinkIconSpan(info);
+      if (s) a.prepend(s);
     });
   }
 
@@ -3205,12 +5509,14 @@ class TypefoldPlugin extends Plugin {
     const plugin = this;
     class IconWidget extends WidgetType {
       constructor(info) { super(); this.info = info; }
-      eq(o) { return o.info.icon === this.info.icon && o.info.color === this.info.color; }
+      eq(o) {
+        return o.info.icon === this.info.icon
+          && o.info.color === this.info.color
+          && o.info.iconize?.name === this.info.iconize?.name
+          && o.info.iconize?.color === this.info.iconize?.color;
+      }
       toDOM() {
-        const s = createSpan("ot-link-icon");
-        s.style.setProperty("--ot-color", this.info.color);
-        setIcon(s, this.info.icon);
-        return s;
+        return plugin.renderLinkIconSpan(this.info) || createSpan("ot-link-icon");
       }
       ignoreEvent() { return false; }
     }
@@ -3236,6 +5542,439 @@ class TypefoldPlugin extends Plugin {
       constructor(view) { this.decorations = build(view); }
       update(u) { if (u.docChanged || u.viewportChanged || u.transactions.some((t) => t.reconfigured)) this.decorations = build(u.view); }
     }, { decorations: (v) => v.decorations });
+  }
+}
+
+/* ───────────────────────────── Tag view (reuses notes/folders box structure) ───────────────────────────── */
+
+class TagView extends ItemView {
+  constructor(leaf, plugin) { super(leaf); this.plugin = plugin; this.tag = ""; this._tab = "all"; this._sort = "modified"; }
+  getViewType() { return TAG_VIEW; }
+  getDisplayText() { return this.tag ? `#${this.tag}` : "Tag"; }
+  getIcon() { return "hash"; }
+  getState() { return { tag: this.tag }; }
+  async setState(state, result) {
+    this.tag = String(state?.tag || "").replace(/^#/, "").trim();
+    this._tab = "all";
+    await super.setState(state, result);
+    this.render();
+  }
+  async onOpen() {
+    this.contentEl.addClass("ot-tag-root");
+    this.render();
+  }
+
+  render() {
+    const p = this.plugin;
+    const el = this.contentEl;
+    const scrollTop = el.scrollTop;
+    el.empty();
+    const tag = this.tag;
+    if (!tag) {
+      el.createDiv({ cls: "ot-empty", text: "Select a tag from the sidebar." });
+      return;
+    }
+
+    const wrap = el.createDiv("ot-tag-page");
+    const tagCol = p.propChipColor("tags", tag);
+    const key = "tag:" + tag;
+    const allFiles = p.filesFor(key);
+    const subTags = p.childTags(tag);
+
+    // Nested tag breadcrumb (e.g. #study › hci)
+    const parts = tag.split("/");
+    if (parts.length > 1) {
+      const bc = wrap.createDiv("ot-breadcrumb ot-tag-crumbs");
+      parts.slice(0, -1).forEach((seg, i) => {
+        if (i) bc.createSpan({ cls: "ot-crumb-sep", text: "/" });
+        const parentTag = parts.slice(0, i + 1).join("/");
+        const s = bc.createSpan({ cls: "ot-crumb-seg", text: "#" + seg });
+        s.onclick = (evt) => p.openTagView(parentTag, Keymap.isModEvent(evt));
+      });
+    }
+
+    // Header title + icon
+    const titleRow = wrap.createDiv("ot-tag-page-head");
+    const tIcon = titleRow.createSpan("ot-tag-page-icon");
+    if (tagCol) paintIcon(tIcon, "hash", tagCol);
+    else paintIcon(tIcon, "hash", "#8E8E93");
+    titleRow.createDiv({ cls: "ot-tag-page-title", text: parts[parts.length - 1] });
+
+    // Chip bar (matching note/object-type header chips)
+    const chips = wrap.createDiv("ot-chips ot-tag-page-chips");
+    const tagChip = chips.createDiv("ot-chip ot-type-chip" + (tagCol ? "" : " ot-tag-chip-neutral"));
+    if (tagCol) tagChip.style.setProperty("--ot-color", tagCol);
+    setIcon(tagChip.createSpan("ot-chip-icon"), "hash");
+    tagChip.createSpan({ text: tag });
+    tagChip.setAttr("aria-label", "Click to change tag color");
+    tagChip.onclick = (e) => { e.stopPropagation(); p.openPropChipPopover(tagChip, "tags", tag); };
+    tagChip.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); p.openPropChipPopover(tagChip, "tags", tag); };
+
+    const statChip = chips.createDiv("ot-chip ot-folder-chip is-open");
+    setIcon(statChip.createSpan("ot-chip-icon"), "files");
+    statChip.createSpan({ text: `${allFiles.length} ${allFiles.length === 1 ? "note" : "notes"}` });
+    if (subTags.length) {
+      statChip.createSpan({ cls: "ot-dot", text: "·" });
+      statChip.createSpan({ text: `${subTags.length} ${subTags.length === 1 ? "subtag" : "subtags"}` });
+    }
+
+    const createTaggedNote = async (extraProps = {}) => {
+      const folder = p.settings.defaultFolder || "/";
+      const parentFolder = this.app.vault.getAbstractFileByPath(normalizePath(folder));
+      const base = parentFolder instanceof TFolder && parentFolder.path !== "/" ? `${parentFolder.path}/Untitled` : "Untitled";
+      let path = `${base}.md`, i = 1;
+      while (this.app.vault.getAbstractFileByPath(path)) path = `${base} ${i++}.md`;
+      const f = await this.app.vault.create(path, "");
+      await this.app.fileManager.processFrontMatter(f, (fm) => {
+        fm.tags = [tag];
+        for (const [k, v] of Object.entries(extraProps)) if (v != null && v !== "") fm[k] = v;
+      });
+      await this.app.workspace.getLeaf(false).openFile(f, { eState: { rename: "all" } });
+    };
+
+    const addChip = chips.createDiv("ot-chip ot-folder-chip");
+    setIcon(addChip.createSpan("ot-chip-icon"), "plus");
+    addChip.createSpan({ text: "New note" });
+    addChip.onclick = () => createTaggedNote();
+
+    const palBtn = chips.createDiv("ot-chip-btn");
+    setIcon(palBtn, "palette");
+    palBtn.setAttr("aria-label", "Change tag color");
+    palBtn.onclick = (e) => { e.stopPropagation(); p.openPropChipPopover(palBtn, "tags", tag); };
+
+    const searchBtn = chips.createDiv("ot-chip-btn");
+    setIcon(searchBtn, "search");
+    searchBtn.setAttr("aria-label", `Search tag:#${tag}`);
+    searchBtn.onclick = () => this.app.internalPlugins?.getPluginById?.("global-search")?.instance?.openGlobalSearch(`tag:#${tag}`);
+
+    // Subtags bar
+    if (subTags.length) {
+      const srow = wrap.createDiv("ot-tag-pills ot-tag-subtags");
+      for (const [st, cnt] of subTags) {
+        const scol = p.propChipColor("tags", st);
+        const pill = srow.createSpan({ cls: "ot-tag-pill" + (scol ? " has-color" : "") });
+        if (scol) pill.style.setProperty("--ot-chip-color", scol);
+        pill.createSpan({ text: "#" + st.split("/").pop() });
+        pill.createSpan({ cls: "ot-tag-sub-cnt", text: String(cnt) });
+        pill.onclick = (evt) => p.openTagView(st, Keymap.isModEvent(evt));
+        pill.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); p.openPropChipPopover(pill, "tags", st); };
+      }
+    }
+
+    // Main contents box (same .ot-folderbox structure as under note titles: List / Gallery / Board)
+    const storeKey = key;
+    const viewMode = p.settings.folderBoxViewMap?.[storeKey] || "gallery";
+    const previewMode = p.settings.folderBoxPreviewMap?.[storeKey] || "banner";
+    const boardGroup = p.settings.folderBoxBoardGroup?.[storeKey] || "folder";
+    const showContents = previewMode === "contents";
+
+    // Build Object Type filter tabs
+    const byType = new Map();
+    for (const f of allFiles) {
+      const tk = p.typeOfFile(f) || "_other";
+      if (!byType.has(tk)) byType.set(tk, []);
+      byType.get(tk).push(f);
+    }
+    const tabs = [{ id: "all", label: "All", count: allFiles.length }];
+    const typeTabs = [...byType.entries()].sort((a, b) => (a[0] === "_other") - (b[0] === "_other") || b[1].length - a[1].length);
+    if (typeTabs.length > 1) {
+      for (const [tk, flist] of typeTabs) tabs.push({ id: tk, label: tk === "_other" ? "Other" : p.labelFor(tk), count: flist.length });
+    }
+    if (!tabs.some((t) => t.id === this._tab)) this._tab = "all";
+    const visibleFiles = this._tab === "all" ? allFiles : (byType.get(this._tab) || []);
+
+    const sortFiles = (list) => {
+      const arr = [...list];
+      if (this._sort === "name") return arr.sort((a, b) => a.basename.localeCompare(b.basename, undefined, { numeric: true }));
+      return arr.sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
+    };
+
+    const box = wrap.createDiv("ot-folderbox ot-tag-folderbox");
+    const bar = box.createDiv("ot-rel-tabs");
+    for (const t of tabs) {
+      const tb = bar.createDiv("ot-rel-tab" + (this._tab === t.id ? " is-active" : ""));
+      tb.createSpan({ cls: "ot-rel-tab-label", text: t.label });
+      tb.createSpan({ cls: "ot-rel-tab-count", text: String(t.count) });
+      tb.onclick = () => { this._tab = t.id; this.render(); };
+    }
+    bar.createDiv("ot-spacer");
+
+    // List / Gallery / Board view switcher (persisted per tag)
+    const vSeg = bar.createDiv("ot-fb-views");
+    for (const [vid, vic, vtip] of [["list", "list", "List view (toggle)"], ["gallery", "layout-grid", "Gallery view"], ["board", "columns-3", "Board view"]]) {
+      const vb = vSeg.createDiv("ot-fb-view-btn" + (viewMode === vid ? " is-active" : ""));
+      setIcon(vb, vic);
+      vb.setAttr("aria-label", vtip);
+      vb.onclick = () => {
+        p.settings.folderBoxViewMap ||= {};
+        if (vid === "gallery") delete p.settings.folderBoxViewMap[storeKey];
+        else p.settings.folderBoxViewMap[storeKey] = vid;
+        p.saveSettingsDeferred();
+        this.render();
+      };
+    }
+    if (viewMode === "gallery") {
+      const pSeg = bar.createDiv("ot-fb-views ot-fb-previews");
+      for (const [pid, pic, ptip] of [["banner", "image", "Preview: Banner"], ["contents", "file-text", "Preview: Contents"]]) {
+        const pb = pSeg.createDiv("ot-fb-view-btn" + (previewMode === pid ? " is-active" : ""));
+        setIcon(pb, pic);
+        pb.setAttr("aria-label", ptip);
+        pb.onclick = () => {
+          p.settings.folderBoxPreviewMap ||= {};
+          if (pid === "banner") delete p.settings.folderBoxPreviewMap[storeKey];
+          else p.settings.folderBoxPreviewMap[storeKey] = pid;
+          p.saveSettingsDeferred();
+          this.render();
+        };
+      }
+    }
+    if (viewMode === "board") {
+      const gLabel = boardGroup === "folder" ? "Folder" : boardGroup === "type" ? "Object type" : boardGroup.slice(5);
+      const gBtn = bar.createDiv("ot-fb-group-btn");
+      setIcon(gBtn.createSpan("ot-fb-group-ic"), "layers");
+      gBtn.createSpan({ text: gLabel });
+      setIcon(gBtn.createSpan("ot-fb-group-caret"), "chevron-down");
+      gBtn.setAttr("aria-label", "Group board columns by");
+      gBtn.onclick = (evt) => {
+        const m = new Menu();
+        const setGrp = (val) => {
+          p.settings.folderBoxBoardGroup ||= {};
+          if (val === "folder") delete p.settings.folderBoxBoardGroup[storeKey];
+          else p.settings.folderBoxBoardGroup[storeKey] = val;
+          p.saveSettingsDeferred();
+          this.render();
+        };
+        m.addItem((i) => i.setTitle("Folder").setIcon("folder").setChecked(boardGroup === "folder").onClick(() => setGrp("folder")));
+        m.addItem((i) => i.setTitle("Object type").setIcon("shapes").setChecked(boardGroup === "type").onClick(() => setGrp("type")));
+        const skip = new Set(["position", "cssclasses", "cssclass", "aliases", "alias", "tags", "tag", "cover", "banner", "image", "thumbnail", "icon", "object-type", p.prop.toLowerCase()]);
+        const propCounts = new Map();
+        for (const sf of allFiles) {
+          const fm = this.app.metadataCache.getFileCache(sf)?.frontmatter;
+          if (!fm) continue;
+          for (const [pk, pv] of Object.entries(fm)) {
+            if (skip.has(pk.toLowerCase()) || pv == null || pv === "") continue;
+            propCounts.set(pk, (propCounts.get(pk) || 0) + 1);
+          }
+        }
+        const props = [...propCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map((x) => x[0]).slice(0, 12);
+        if (props.length) m.addSeparator();
+        for (const pk of props) {
+          m.addItem((i) => i.setTitle(pk).setIcon("tag").setChecked(boardGroup === "prop:" + pk).onClick(() => setGrp("prop:" + pk)));
+        }
+        m.showAtMouseEvent(evt);
+      };
+    }
+
+    const sortBtn = bar.createDiv("clickable-icon ot-rel-btn");
+    setIcon(sortBtn, "arrow-up-down");
+    sortBtn.setAttr("aria-label", this._sort === "name" ? "Sorted by name" : "Sorted by modified");
+    sortBtn.onclick = () => { this._sort = this._sort === "name" ? "modified" : "name"; this.render(); };
+
+    const renderFileCard = (container, f, opts = {}) => {
+      const card = container.createDiv("ot-card ot-file-card" + (opts.compact ? " ot-board-card" : ""));
+      const tk = p.typeOfFile(f);
+      const km = f.extension === "md" ? { icon: "file-text", label: "Note" } : { icon: "file", label: (f.extension || "File").toUpperCase() };
+      const sub = (f.parent && f.parent.path !== "/" ? f.parent.path : "") || p.subtitleFor(f);
+      if (opts.compact) {
+        const head = card.createDiv("ot-bcard-head");
+        const ic = head.createSpan("ot-bcard-icon");
+        const li = p.linkIconFor(f.path, "");
+        if (li) p.paintResolvedIcon(ic, li, km.icon, tk ? p.colorFor(tk) : "#8E8E93");
+        else setIcon(ic, km.icon);
+        head.createSpan({ cls: "ot-bcard-title", text: f.extension === "md" ? f.basename : f.name });
+        if (sub) card.createDiv({ cls: "ot-bcard-sub", text: sub });
+      } else {
+        const useContents = showContents && f.extension === "md";
+        const cover = card.createDiv("ot-card-cover" + (useContents ? " is-contents" : ""));
+        const badge = cover.createDiv("ot-card-kind ot-card-kind-file");
+        setIcon(badge.createSpan("ot-card-kind-icon"), km.icon);
+        badge.createSpan({ text: km.label });
+        if (useContents) {
+          const ex = cover.createDiv("ot-card-excerpt");
+          p.observeExcerpt(ex, f, (el2) => el2.createDiv({ cls: "ot-card-excerpt-empty", text: "Empty note" }));
+        } else {
+          const src = p.thumbnailFor(f);
+          if (src) cover.createEl("img", { attr: { src, loading: "lazy" } });
+          else {
+            const li = p.linkIconFor(f.path, "");
+            p.paintResolvedIcon(cover.createDiv("ot-card-placeholder"), li, km.icon, tk ? p.colorFor(tk) : "#8E8E93");
+          }
+        }
+        const txt = card.createDiv("ot-card-text");
+        txt.createDiv({ cls: "ot-card-title", text: f.extension === "md" ? f.basename : f.name });
+        if (sub) txt.createDiv({ cls: "ot-card-sub", text: sub });
+      }
+      card.onclick = (evt) => this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(f);
+      card.onmouseover = (evt) => this.app.workspace.trigger("hover-link", {
+        event: evt, source: TAG_VIEW, hoverParent: this, targetEl: card, linktext: f.path,
+      });
+      if (opts.draggable && !Platform.isMobile) {
+        card.draggable = true;
+        card.ondragstart = (e) => { e.dataTransfer.setData("text/ot-fb-card", f.path); e.dataTransfer.effectAllowed = "move"; card.addClass("is-dragging"); };
+        card.ondragend = () => card.removeClass("is-dragging");
+      }
+      return card;
+    };
+
+    if (!visibleFiles.length) {
+      box.createDiv({ cls: "ot-fb-empty", text: `No notes tagged with #${tag}.` });
+    } else if (viewMode === "list") {
+      // Grouped by folder with collapsible toggles
+      const listEl = box.createDiv("ot-fb-list");
+      const byFolder = new Map();
+      for (const f of sortFiles(visibleFiles)) {
+        const fp = f.parent?.path || "/";
+        if (!byFolder.has(fp)) byFolder.set(fp, []);
+        byFolder.get(fp).push(f);
+      }
+      const folders = [...byFolder.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+      const fbExp = (p.settings.folderBoxExpanded ||= {});
+      const drawFileRow = (f, depth) => {
+        const tk = p.typeOfFile(f);
+        const row = listEl.createDiv("ot-fb-row ot-fb-file-row");
+        row.style.paddingLeft = `${6 + depth * 18}px`;
+        row.createSpan("ot-fb-chev-gap");
+        const ic = row.createSpan("ot-fb-icon");
+        const li = p.linkIconFor(f.path, "");
+        if (li) p.paintResolvedIcon(ic, li, "file-text", tk ? p.colorFor(tk) : "#8E8E93");
+        else setIcon(ic, "file-text");
+        row.createSpan({ cls: "ot-fb-name", text: f.extension === "md" ? f.basename : f.name });
+        const sub = p.subtitleFor(f);
+        if (sub) row.createSpan({ cls: "ot-fb-sub", text: sub });
+        const kb = row.createSpan("ot-fb-kind ot-card-kind-file");
+        setIcon(kb.createSpan("ot-card-kind-icon"), "file-text");
+        kb.createSpan({ text: "Note" });
+        row.onclick = (evt) => this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(f);
+        row.onmouseover = (evt) => this.app.workspace.trigger("hover-link", {
+          event: evt, source: TAG_VIEW, hoverParent: this, targetEl: row, linktext: f.path,
+        });
+      };
+      if (folders.length === 1) {
+        for (const f of folders[0][1]) drawFileRow(f, 0);
+      } else {
+        for (const [fp, flist] of folders) {
+          const expKey = `${storeKey}::${fp}`;
+          const isOpen = fbExp[expKey] !== false; // default expanded in TagView list
+          const row = listEl.createDiv("ot-fb-row ot-fb-folder-row" + (isOpen ? " is-open" : ""));
+          const toggle = (evt) => {
+            evt?.stopPropagation();
+            fbExp[expKey] = isOpen ? false : true;
+            p.saveSettingsDeferred();
+            this.render();
+          };
+          const chev = row.createSpan("ot-fb-chev" + (isOpen ? " is-open" : ""));
+          setIcon(chev, "chevron-right");
+          chev.onclick = toggle;
+          const ic = row.createSpan("ot-fb-icon");
+          const info = fp !== "/" ? p.nearestIconForFolder(fp, null) : null;
+          if (info && p.crumbIconInfo(fp, null, null)) p.paintResolvedIcon(ic, info, "folder", "#8E8E93");
+          else setIcon(ic, isOpen ? "folder-open" : "folder");
+          row.createSpan({ cls: "ot-fb-name", text: fp === "/" ? "Vault root" : fp });
+          row.createSpan({ cls: "ot-fb-sub", text: `${flist.length} ${flist.length === 1 ? "note" : "notes"}` });
+          const kb = row.createSpan("ot-fb-kind ot-card-kind-folder");
+          setIcon(kb.createSpan("ot-card-kind-icon"), "folder");
+          kb.createSpan({ text: "Folder" });
+          row.onclick = toggle;
+          if (isOpen) for (const f of flist) drawFileRow(f, 1);
+        }
+      }
+    } else if (viewMode === "board") {
+      const board = box.createDiv("ot-fb-board");
+      const wireDrop = (col, onDropPath) => {
+        col.ondragover = (e) => {
+          if (!e.dataTransfer?.types?.includes("text/ot-fb-card")) return;
+          e.preventDefault(); e.dataTransfer.dropEffect = "move"; col.addClass("is-drop-target");
+        };
+        col.ondragleave = (e) => { if (!col.contains(e.relatedTarget)) col.removeClass("is-drop-target"); };
+        col.ondrop = async (e) => {
+          col.removeClass("is-drop-target");
+          const fp = e.dataTransfer?.getData("text/ot-fb-card");
+          if (!fp) return;
+          e.preventDefault();
+          await onDropPath(fp);
+        };
+      };
+      const groupMap = new Map();
+      const propName = boardGroup.startsWith("prop:") ? boardGroup.slice(5) : null;
+      const noVal = propName ? `No ${propName}` : "Other";
+      const propOf = (f) => {
+        const raw = this.app.metadataCache.getFileCache(f)?.frontmatter?.[propName];
+        if (raw == null || raw === "") return "";
+        if (Array.isArray(raw)) return cleanLink(String(raw[0] ?? "").trim());
+        return cleanLink(String(raw).trim());
+      };
+      for (const f of visibleFiles) {
+        let gk = "";
+        if (boardGroup === "folder") gk = f.parent?.path || "/";
+        else if (boardGroup === "type") gk = p.typeOfFile(f) || "_other";
+        else gk = propOf(f) || noVal;
+        if (!groupMap.has(gk)) groupMap.set(gk, []);
+        groupMap.get(gk).push(f);
+      }
+      const colKeys = [...groupMap.keys()].sort((a, b) => (a === noVal || a === "_other") - (b === noVal || b === "_other") || a.localeCompare(b, undefined, { numeric: true }));
+      for (const ck of colKeys) {
+        const flist = sortFiles(groupMap.get(ck));
+        const col = board.createDiv("ot-fb-col");
+        const head = col.createDiv("ot-fb-col-head");
+        if (propName && ck !== noVal && p.propChipColor(propName, ck)) {
+          const pill = head.createSpan({ cls: "ot-prop-chip has-color ot-fb-col-pill", text: ck });
+          pill.style.setProperty("--ot-chip-color", p.propChipColor(propName, ck));
+        } else if (boardGroup === "type") {
+          const lbl = ck === "_other" ? "Other" : p.labelFor(ck);
+          const hic = head.createSpan("ot-fb-col-icon");
+          if (ck === "_other") setIcon(hic, "file-text");
+          else paintIcon(hic, p.iconFor(ck), p.colorFor(ck));
+          head.createSpan({ cls: "ot-fb-col-title", text: lbl });
+        } else if (boardGroup === "folder") {
+          const hic = head.createSpan("ot-fb-col-icon");
+          const info = ck !== "/" ? p.nearestIconForFolder(ck, null) : null;
+          if (info && p.crumbIconInfo(ck, null, null)) p.paintResolvedIcon(hic, info, "folder", "#8E8E93");
+          else setIcon(hic, "folder");
+          head.createSpan({ cls: "ot-fb-col-title", text: ck === "/" ? "Vault root" : ck.split("/").pop() });
+        } else {
+          setIcon(head.createSpan("ot-fb-col-icon"), ck === noVal ? "circle-dashed" : "tag");
+          head.createSpan({ cls: "ot-fb-col-title", text: ck });
+        }
+        head.createSpan({ cls: "ot-fb-col-count", text: String(flist.length) });
+        const cards = col.createDiv("ot-fb-col-cards");
+        for (const f of flist) renderFileCard(cards, f, { compact: true, draggable: !!propName || boardGroup === "folder" });
+        if (propName) {
+          wireDrop(col, async (fp) => {
+            const af = this.app.vault.getAbstractFileByPath(fp);
+            if (!af || af.extension !== "md") return;
+            await this.app.fileManager.processFrontMatter(af, (fm) => {
+              if (ck === noVal) delete fm[propName];
+              else fm[propName] = Array.isArray(fm[propName]) ? [ck] : ck;
+            });
+            window.setTimeout(() => this.render(), 120);
+          });
+        } else if (boardGroup === "folder" && ck !== "/") {
+          wireDrop(col, async (fp) => {
+            const af = this.app.vault.getAbstractFileByPath(fp);
+            if (!af || !af.extension) return;
+            const dest = normalizePath(`${ck}/${af.name}`);
+            if (dest === af.path || this.app.vault.getAbstractFileByPath(dest)) return;
+            await this.app.fileManager.renameFile(af, dest);
+            this.render();
+          });
+        }
+        const foot = col.createDiv("ot-fb-col-add");
+        setIcon(foot.createSpan(), "plus");
+        foot.createSpan({ text: "New note" });
+        foot.onclick = () => createTaggedNote(propName && ck !== noVal ? { [propName]: ck } : {});
+      }
+    } else {
+      const body = box.createDiv("ot-rel-grid");
+      for (const f of sortFiles(visibleFiles)) renderFileCard(body, f);
+    }
+
+    const addRow = box.createDiv("ot-fb-add-row");
+    const addNote = addRow.createDiv("ot-fb-add-btn");
+    setIcon(addNote.createSpan(), "plus");
+    addNote.createSpan({ text: `New #${parts[parts.length - 1]} note` });
+    addNote.onclick = () => createTaggedNote();
+
+    el.scrollTop = scrollTop;
   }
 }
 
@@ -3972,6 +6711,11 @@ class TypefoldView extends ItemView {
 
   async onOpen() {
     this.contentEl.addClass("ot-root");
+    this.multiSel = new Set();
+    this.lastAnchorPath = null;
+    this.registerDomEvent(document, "keydown", (e) => {
+      if (e.key === "Escape" && this.multiSel?.size) this.clearMultiSel();
+    });
     this.resizeObs = new ResizeObserver(() => {
       const split = !Platform.isPhone && this.contentEl.clientWidth >= 440;
       if (split !== this.split) { this.split = split; this.render(); }
@@ -3982,25 +6726,78 @@ class TypefoldView extends ItemView {
   }
   async onClose() { this.resizeObs?.disconnect(); this._pvIO?.disconnect(); }
 
+  clearMultiSel() {
+    if (!this.multiSel?.size) return;
+    this.multiSel.clear();
+    this.syncMultiSelDom();
+  }
+  syncMultiSelDom() {
+    this.contentEl.querySelectorAll(".ot-selectable-file").forEach((el) => {
+      el.toggleClass("is-multi-selected", !!this.multiSel?.has(el.dataset.path));
+    });
+  }
+  selectedFiles() {
+    const out = [];
+    for (const p of this.multiSel || []) {
+      const f = this.app.vault.getAbstractFileByPath(p);
+      if (f && f.extension) out.push(f);
+    }
+    return out;
+  }
+  async moveFilesToFolder(files, targetFolderPath) {
+    const dir = targetFolderPath && targetFolderPath !== "/" ? normalizePath(targetFolderPath) : "";
+    let moved = 0, skipped = 0;
+    for (const f of files) {
+      const dest = normalizePath(`${dir ? dir + "/" : ""}${f.name}`);
+      if (dest === f.path) continue;
+      if (this.app.vault.getAbstractFileByPath(dest)) { skipped++; continue; }
+      try { await this.app.fileManager.renameFile(f, dest); moved++; } catch (e) { skipped++; }
+    }
+    this.clearMultiSel();
+    this.plugin.rebuild();
+    if (moved) new Notice(`Moved ${moved} ${moved === 1 ? "file" : "files"}${skipped ? ` (${skipped} skipped)` : ""}.`);
+    else if (skipped) new Notice(`Could not move ${skipped} ${skipped === 1 ? "file" : "files"} (name conflict).`);
+  }
+
   select(key, opts = {}) {
     if (key === "smart:tasks" && this.plugin.calendarMerged()) key = "smart:calendar";
     this._preferSelected = true;
     this.listLimit = 0;
     this.plugin.settings.lastSelected = key;
-    this.plugin.saveData(this.plugin.settings);
-    if ((key === "smart:calendar" || key === "smart:tasks") && this.plugin.settings.listClosed) { this.selected = key; this.setListClosed(false); }
+    this.plugin.saveSettingsDeferred();
+    let forcedOpen = false;
+    if ((key === "smart:calendar" || key === "smart:tasks") && this.plugin.settings.listClosed) {
+      this.selected = key;
+      this.setListClosed(false);
+      forcedOpen = true;
+    }
     this.selected = key;
     this.query = "";
-    this.app.workspace.requestSaveLayout();
-    this.render();
     const fk = this.plugin.parseFolderKey(key);
     if (fk) {
       const note = this.plugin.folderNoteOf(fk.path);
-      if (note && !opts.noOpen) this.app.workspace.getLeaf(false).openFile(note);
+      if (note && !opts.noOpen) this.plugin.openFromPanel(note, opts.evt);
+    } else if (key?.startsWith("tag:") && !opts.noOpen) {
+      this.plugin.openTagView(key.slice(4), opts.evt ? Keymap.isModEvent(opts.evt) : false);
     } else if (key && !key.includes(":") && !opts.noOpen) {
-      if (this.plugin.typePagesAllowed(key)) this.plugin.openTypeBase(key);
-      else if (this.plugin.settings.listClosed) this.setListClosed(false); // no page: show its notes in the list instead
+      if (this.plugin.typePagesAllowed(key)) this.plugin.openTypeBase(key, opts.evt ? Keymap.isModEvent(opts.evt) : false);
+      else {
+        const root = this.plugin.typeRoot(key);
+        const fnote = root && this.plugin.folderNoteOf(root);
+        if (fnote) this.plugin.openFromPanel(fnote, opts.evt);
+        else if (this.plugin.settings.listClosed) { this.setListClosed(false); forcedOpen = true; }
+      }
     }
+    if (forcedOpen) return;
+    if (!opts.expChanged && this.plugin.settings.listClosed) {
+      this.markActive();
+      return;
+    }
+    if (!opts.expChanged && this.split && !this.plugin.settings.listClosed) {
+      const lp = this.contentEl.querySelector(".ot-list-pane");
+      if (lp) { lp.empty(); this.renderList(lp); this.markActive(); return; }
+    }
+    this.render();
   }
 
   render() {
@@ -4109,7 +6906,7 @@ class TypefoldView extends ItemView {
       }
       r.createSpan({ cls: "ot-nav-label", text: label });
       if (p.settings.showCounts && opts.count != null) r.createSpan({ cls: "ot-count", text: String(opts.count) });
-      r.onclick = opts.onClick || (() => this.select(key));
+      r.onclick = opts.onClick || ((evt) => this.select(key, { evt }));
       r.oncontextmenu = (evt) => (opts.menu ? opts.menu(evt) : this.typeMenu(evt, key));
       return r;
     };
@@ -4142,11 +6939,13 @@ class TypefoldView extends ItemView {
         else {
           const f = this.app.vault.getAbstractFileByPath(pin.id);
           const tk = p.typeOfFile(f);
+          const li = p.linkIconFor(f.path, "");
           const r = row(s, null, f.basename, {
-            icon: tk ? p.iconFor(tk) : "file-text", color: tk ? p.colorFor(tk) : "#8E8E93",
+            icon: li?.icon || (tk ? p.iconFor(tk) : "file-text"), color: li?.color || (tk ? p.colorFor(tk) : "#8E8E93"),
             onClick: (evt) => this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(f),
             menu: (evt) => this.noteMenu(evt, f),
           });
+          if (li?.iconize) { const ic = r.querySelector(".ot-icon"); if (ic) p.paintResolvedIcon(ic, li, "file-text", "#8E8E93"); }
           r.dataset.path = f.path;
           if (this.app.workspace.getActiveFile() === f) r.addClass("is-active-note");
         }
@@ -4200,7 +6999,7 @@ class TypefoldView extends ItemView {
         this.renderFolderTree(fs, t.key, p.typeRoot(t.key), 1, r);
       }
       for (const fc of filesClosed ? [] : FILE_COLLECTIONS) {
-        const r = row(fs, fc.key, fc.label, { count: p.filesFor(fc.key).length });
+        const r = row(fs, fc.key, fc.label, { count: p.settings.showCounts ? p.filesFor(fc.key).length : null });
         if (fc.key === "file:tags") this.renderTagTree(fs, null, 1, r);
       }
     }
@@ -4283,23 +7082,24 @@ class TypefoldView extends ItemView {
       const r = sec.createDiv("ot-nav-row ot-folder-row ot-fav-row ot-file-row");
       r.style.paddingLeft = "8px";
       const ic = r.createSpan("ot-folder-icon");
-      const iz = p.iconizeInfo(f.path);
-      const own = p.settings.noteIcons?.[f.path];
-      if (!(iz && p.drawIconize(ic, iz))) {
-        if (own) paintIcon(ic, own.icon, own.color || NO_COLOR);
-        else setIcon(ic, f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : "file");
-      }
+      const li = p.linkIconFor(f.path, "");
+      if (li) p.paintResolvedIcon(ic, li, "file-text", NO_COLOR);
+      else setIcon(ic, f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : "file");
       r.createSpan({ cls: "ot-nav-label", text: f.basename });
       this.extBadge(r, f);
       if (f.path === active) r.addClass("is-active-note");
       this.bindFile(r, f);
-      r.oncontextmenu = (evt) => this.noteMenu(evt, f, (m) => m.addItem((i) => {
-        i.setTitle("Remove from Recents").setIcon("x").onClick(async () => {
-          p.settings.recentFiles = (p.settings.recentFiles || []).filter((x) => x !== f.path);
-          await p.saveSettings(false); this.render();
-        });
-        i.setSection?.("action");
-      }));
+      r.oncontextmenu = (evt) => {
+        if (this.multiSel?.size > 1 && this.multiSel.has(f.path)) return this.multiNoteMenu(evt, this.selectedFiles());
+        if (this.multiSel?.size) this.clearMultiSel();
+        this.noteMenu(evt, f, (m) => m.addItem((i) => {
+          i.setTitle("Remove from Recents").setIcon("x").onClick(async () => {
+            p.settings.recentFiles = (p.settings.recentFiles || []).filter((x) => x !== f.path);
+            await p.saveSettings(false); this.render();
+          });
+          i.setSection?.("action");
+        }));
+      };
     }
   }
 
@@ -4313,12 +7113,91 @@ class TypefoldView extends ItemView {
     if (!s) return;
     const active = this.app.workspace.getActiveFile()?.path;
     const title = (it) => { try { return bm.instance.getItemTitle(it); } catch (e) { return it.title || it.path || it.query || "Bookmark"; } };
-    // right-click: remove the bookmark (and, for files, open it in a new tab)
-    const menuFor = (r, it, file) => {
+    const persistBookmarks = () => {
+      try {
+        if (typeof bm.instance.saveData === "function") bm.instance.saveData();
+        else if (typeof bm.saveData === "function") bm.saveData();
+        bm.instance.trigger?.("changed");
+      } catch (e) {}
+      this.render();
+    };
+    const containsList = (groupItem, targetList) => {
+      if (!groupItem || groupItem.type !== "group" || !Array.isArray(groupItem.items)) return false;
+      if (groupItem.items === targetList) return true;
+      return groupItem.items.some((child) => containsList(child, targetList));
+    };
+    const moveInList = (list, it, dir) => {
+      const i = list.indexOf(it), j = i + dir;
+      if (i < 0 || j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+      persistBookmarks();
+    };
+    const addOrderItems = (m, list, it) => {
+      const idx = list.indexOf(it);
+      if (idx > 0) m.addItem((i) => { i.setTitle("Move up").setIcon("arrow-up").onClick(() => moveInList(list, it, -1)); i.setSection?.("action"); });
+      if (idx >= 0 && idx < list.length - 1) m.addItem((i) => { i.setTitle("Move down").setIcon("arrow-down").onClick(() => moveInList(list, it, 1)); i.setSection?.("action"); });
+    };
+    const bindFavDrag = (r, list, it, file = null) => {
+      if (Platform.isMobile) return;
+      r.draggable = true;
+      r.ondragstart = (e) => {
+        this._favDrag = { list, item: it };
+        try { e.dataTransfer.setData("text/ot-fav", "1"); } catch (err) {}
+        if (file) {
+          try { e.dataTransfer.setData("text/ot-files", JSON.stringify([file.path])); } catch (err) {}
+        }
+        e.dataTransfer.effectAllowed = "move";
+        r.addClass("is-dragging");
+      };
+      r.ondragend = () => { this._favDrag = null; r.removeClass("is-dragging"); };
+      r.ondragover = (e) => {
+        const fd = this._favDrag;
+        if (!fd || fd.item === it || containsList(fd.item, list)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        r.removeClass("ot-drop-before", "ot-drop-after", "ot-drop-folder");
+        const h = r.offsetHeight || 1;
+        const ratio = e.offsetY / h;
+        if (it.type === "group" && fd.item.type !== "group") {
+          if (ratio < 0.28) r.addClass("ot-drop-before");
+          else if (ratio > 0.72) r.addClass("ot-drop-after");
+          else r.addClass("ot-drop-folder");
+        } else {
+          r.addClass(ratio > 0.5 ? "ot-drop-after" : "ot-drop-before");
+        }
+      };
+      r.ondragleave = () => r.removeClass("ot-drop-before", "ot-drop-after", "ot-drop-folder");
+      r.ondrop = (e) => {
+        const dropBefore = r.hasClass("ot-drop-before");
+        const dropAfter = r.hasClass("ot-drop-after");
+        const dropInto = r.hasClass("ot-drop-folder");
+        const fd = this._favDrag;
+        this._favDrag = null;
+        r.removeClass("ot-drop-before", "ot-drop-after", "ot-drop-folder");
+        if (!fd || fd.item === it || containsList(fd.item, list)) return;
+        if (!dropBefore && !dropAfter && !dropInto) return;
+        e.preventDefault();
+        const fromIdx = fd.list.indexOf(fd.item);
+        if (fromIdx < 0) return;
+        fd.list.splice(fromIdx, 1);
+        if (dropInto && it.type === "group") {
+          it.items ||= [];
+          it.items.push(fd.item);
+        } else {
+          const toIdx = list.indexOf(it);
+          if (toIdx < 0) { fd.list.splice(fromIdx, 0, fd.item); return; }
+          list.splice(toIdx + (dropAfter ? 1 : 0), 0, fd.item);
+        }
+        persistBookmarks();
+      };
+    };
+    // right-click: reorder or remove the bookmark (and, for files, open it in a new tab)
+    const menuFor = (r, list, it, file) => {
       r.oncontextmenu = (evt) => {
         evt.preventDefault();
         const m = new Menu();
         if (file) m.addItem((i) => i.setTitle("Open in new tab").setIcon("file-plus").onClick(() => this.app.workspace.getLeaf("tab").openFile(file)));
+        addOrderItems(m, list, it);
         m.addItem((i) => i.setTitle(it.type === "group" ? "Remove group from Favorites" : "Remove from Favorites").setIcon("bookmark-minus")
           .onClick(() => bm.instance.removeItem(it)));
         m.showAtMouseEvent(evt);
@@ -4327,7 +7206,7 @@ class TypefoldView extends ItemView {
     const draw = (parent, list, depth) => {
       for (const it of list) {
         const r = parent.createDiv("ot-nav-row ot-folder-row ot-fav-row");
-        menuFor(r, it, null);
+        menuFor(r, list, it, null);
         r.style.paddingLeft = `${8 + depth * 16}px`;
         const ic = r.createSpan("ot-folder-icon");
         const label = () => r.createSpan({ cls: "ot-nav-label", text: it.title || title(it) });
@@ -4335,41 +7214,48 @@ class TypefoldView extends ItemView {
           setIcon(ic, "folder-heart");
           label();
           r.onclick = null;
+          bindFavDrag(r, list, it);
           draw(parent, it.items || [], depth + 1);
           continue;
         }
         const f = it.path ? this.app.vault.getAbstractFileByPath(it.path) : null;
         if (it.type === "folder" && f instanceof TFolder) {
           const key = p.folderSelectKey(f.path);
-          const custom = key && p.settings.types[key];
-          const iz = p.iconizeInfo(f.path);
-          if (custom?.icon || custom?.color) paintIcon(ic, custom.icon || "folder", custom.color || NO_COLOR);
-          else if (!(iz && p.drawIconize(ic, iz))) setIcon(ic, "folder");
+          const fk2 = key && p.parseFolderKey(key);
+          const fi = p.nearestIconForFolder(f.path, fk2 ? fk2.type : null);
+          if (fi) p.paintResolvedIcon(ic, fi, "folder", NO_COLOR);
+          else setIcon(ic, "folder");
           label();
           if (key) r.dataset.navKey = key;
-      if (key && key === this.selected) r.addClass("is-selected");
+          if (key && key === this.selected) r.addClass("is-selected");
           r.onclick = (evt) => {
-            if (key) return this.select(key);
+            if (key) return this.select(key, { evt });
             const fn = p.folderNoteOf(f.path);
             if (fn) p.openFromPanel(fn, evt); else bm.instance.openBookmark(it, Keymap.isModEvent(evt));
           };
+          bindFavDrag(r, list, it);
           continue;
         }
         if (it.type === "file" && f && !(f instanceof TFolder)) {
-          const iz = p.iconizeInfo(f.path);
-          const own = p.settings.noteIcons?.[f.path];
-          if (!(iz && p.drawIconize(ic, iz))) {
-            if (own) paintIcon(ic, own.icon, own.color || NO_COLOR);
-            else setIcon(ic, f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : "file");
-          }
+          const li = p.linkIconFor(f.path, "");
+          if (li) p.paintResolvedIcon(ic, li, "file-text", NO_COLOR);
+          else setIcon(ic, f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : "file");
           label();
           this.extBadge(r, f);
           this.bindFile(r, f);
+          bindFavDrag(r, list, it, f);
           r.addClass("ot-file-row");
-          r.oncontextmenu = (evt) => this.noteMenu(evt, f, (m) => m.addItem((i) => {
-            i.setTitle("Remove from Favorites").setIcon("bookmark-minus").onClick(() => bm.instance.removeItem(it));
-            i.setSection?.("action");
-          }));
+          r.oncontextmenu = (evt) => {
+            if (this.multiSel?.size > 1 && this.multiSel.has(f.path)) return this.multiNoteMenu(evt, this.selectedFiles());
+            if (this.multiSel?.size) this.clearMultiSel();
+            this.noteMenu(evt, f, (m) => {
+              addOrderItems(m, list, it);
+              m.addItem((i) => {
+                i.setTitle("Remove from Favorites").setIcon("bookmark-minus").onClick(() => bm.instance.removeItem(it));
+                i.setSection?.("action");
+              });
+            });
+          };
           if (f.path === active) r.addClass("is-active-note");
           if (it.subpath) r.onclick = (evt) => bm.instance.openBookmark(it, Keymap.isModEvent(evt));
           continue;
@@ -4379,6 +7265,7 @@ class TypefoldView extends ItemView {
         label();
         if (it.path && !f) r.addClass("is-missing");
         r.onclick = (evt) => bm.instance.openBookmark(it, Keymap.isModEvent(evt));
+        bindFavDrag(r, list, it);
       }
     };
     draw(s, items, 1);
@@ -4393,6 +7280,7 @@ class TypefoldView extends ItemView {
     const sec = createDiv("ot-section ot-archive-section");
     queueMicrotask(() => scroll.appendChild(sec));
     const head = sec.createDiv("ot-nav-row");
+    head.dataset.navKey = "smart:archive";
     if (this.selected === "smart:archive") head.addClass("is-selected");
     paintIcon(head.createSpan(), "archive", NO_COLOR);
     head.createSpan({ cls: "ot-nav-label", text: "Archive" });
@@ -4430,6 +7318,7 @@ class TypefoldView extends ItemView {
     const p = this.plugin;
     const kids = p.childTags(tag);
     if (!kids.length) return;
+    ownerRow.addClass("has-children");
     const nodeKey = tag ? "tag:" + tag : "file:tags";
     const open = !!p.settings.expanded[nodeKey];
     const chev = ownerRow.createSpan("ot-chevron");
@@ -4443,13 +7332,32 @@ class TypefoldView extends ItemView {
     if (!open) return;
     for (const [t, n] of kids) {
       const key = "tag:" + t;
-      const r = parent.createDiv("ot-nav-row ot-folder-row ot-tag-row");
+      const tagCol = p.propChipColor("tags", t);
+      const r = parent.createDiv("ot-nav-row ot-folder-row ot-tag-row" + (tagCol ? " has-tag-color" : ""));
+      r.dataset.navKey = key;
       r.style.paddingLeft = `${8 + depth * 16}px`;
       if (key === this.selected) r.addClass("is-selected");
-      setIcon(r.createSpan("ot-folder-icon"), "hash");
+      const ic = r.createSpan("ot-folder-icon");
+      if (tagCol) {
+        paintIcon(ic, "hash", tagCol);
+        r.style.setProperty("--ot-tag-color", tagCol);
+      } else {
+        setIcon(ic, "hash");
+      }
       r.createSpan({ cls: "ot-nav-label", text: t.split("/").pop() });
       r.createSpan({ cls: "ot-count ot-tag-count", text: String(n) });
-      r.onclick = () => this.select(key);
+      const pal = r.createSpan("clickable-icon ot-row-edit");
+      setIcon(pal, "palette");
+      pal.setAttr("aria-label", "Change tag color");
+      pal.onclick = (e) => { e.stopPropagation(); p.openPropChipPopover(r, "tags", t); };
+      r.onclick = (evt) => this.select(key, { evt });
+      r.oncontextmenu = (evt) => {
+        evt.preventDefault();
+        const m = new Menu();
+        m.addItem((i) => i.setTitle("Change color…").setIcon("palette").onClick(() => p.openPropChipPopover(r, "tags", t)));
+        m.addItem((i) => i.setTitle(p.isPinned("type", key) ? "Unpin" : "Pin").setIcon("pin").onClick(() => p.togglePin("type", key)));
+        m.showAtMouseEvent(evt);
+      };
       this.renderTagTree(parent, t, depth + 1, r);
     }
   }
@@ -4472,24 +7380,56 @@ class TypefoldView extends ItemView {
     row.createSpan({ cls: "ot-ext-badge ot-row-ext", text: f.extension.toUpperCase() });
   }
 
-  renderFileRows(parent, files, depth, typeKey) {
+  renderFileRows(parent, files, depth, typeKey, treeCtx = null) {
+    for (const f of files) this.renderSingleFileRow(parent, f, depth, typeKey, treeCtx);
+  }
+
+  renderSingleFileRow(parent, f, depth, typeKey, treeCtx = null) {
     const p = this.plugin;
     const active = this.app.workspace.getActiveFile()?.path;
-    for (const f of files) {
-      const r = parent.createDiv("ot-nav-row ot-file-row");
-      r.style.paddingLeft = `${8 + depth * 16}px`;
-      r.dataset.path = f.path;
-      if (f.path === active) r.addClass("is-active-note");
-      const ic = r.createSpan("ot-file-icon");
+    const r = parent.createDiv("ot-nav-row ot-file-row");
+    r.style.paddingLeft = `${8 + depth * 16}px`;
+    r.dataset.path = f.path;
+    if (f.path === active) r.addClass("is-active-note");
+    const ic = r.createSpan("ot-file-icon");
+    const ownIc = p.settings.noteIcons?.[f.path];
+    if (ownIc && isImageIcon(ownIc.icon)) paintIcon(ic, ownIc.icon, NO_COLOR);
+    else {
       const iz = p.iconizeInfo(f.path);
-      if (iz && p.drawIconize(ic, iz)) { r.createSpan({ cls: "ot-nav-label", text: f.basename }); this.extBadge(r, f); this.bindFile(r, f); continue; }
-      const ownIc = p.settings.noteIcons?.[f.path];
-      if (ownIc) { paintIcon(ic, ownIc.icon, ownIc.color || NO_COLOR); r.createSpan({ cls: "ot-nav-label", text: f.basename }); this.extBadge(r, f); this.bindFile(r, f); continue; }
-      const icon = f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : IMG_EXT.includes(f.extension.toLowerCase()) ? "image" : "file";
-      setIcon(ic, icon);
-      r.createSpan({ cls: "ot-nav-label", text: f.basename });
-      this.extBadge(r, f);
-      this.bindFile(r, f);
+      if (!(iz && p.drawIconize(ic, iz))) {
+        if (ownIc) paintIcon(ic, ownIc.icon, ownIc.color || NO_COLOR);
+        else {
+          const pIc = p.resolvedParentIcon(f);
+          if (pIc) p.paintResolvedIcon(ic, pIc, "file-text", NO_COLOR);
+          else {
+            const icon = f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : IMG_EXT.includes(f.extension.toLowerCase()) ? "image" : "file";
+            setIcon(ic, icon);
+          }
+        }
+      }
+    }
+    r.createSpan({ cls: "ot-nav-label", text: f.basename });
+    this.extBadge(r, f);
+    this.bindFile(r, f, treeCtx ? { ...treeCtx, path: f.path } : null);
+    if (treeCtx && treeCtx.siblingPaths.length > 1) {
+      const { containerKey, siblingPaths } = treeCtx;
+      const idx = siblingPaths.indexOf(f.path);
+      const moveSibling = async (dir) => {
+        const j = idx + dir;
+        if (idx < 0 || j < 0 || j >= siblingPaths.length) return;
+        const next = [...siblingPaths];
+        [next[idx], next[j]] = [next[j], next[idx]];
+        await p.saveTreeOrder(containerKey, next);
+        this.render();
+      };
+      r.oncontextmenu = (evt) => {
+        if (this.multiSel?.size > 1 && this.multiSel.has(f.path)) return this.multiNoteMenu(evt, this.selectedFiles());
+        if (this.multiSel?.size) this.clearMultiSel();
+        this.noteMenu(evt, f, (m) => {
+          if (idx > 0) m.addItem((i) => { i.setTitle("Move up").setIcon("arrow-up").onClick(() => moveSibling(-1)); i.setSection?.("action"); });
+          if (idx >= 0 && idx < siblingPaths.length - 1) m.addItem((i) => { i.setTitle("Move down").setIcon("arrow-down").onClick(() => moveSibling(1)); i.setSection?.("action"); });
+        });
+      };
     }
   }
 
@@ -4512,28 +7452,125 @@ class TypefoldView extends ItemView {
       this.render();
     };
     if (!open) return;
-    for (const [path, count] of kids) {
+
+    const entries = p.sortByTreeOrder(nodeKey, [
+      ...kids.map(([path, count]) => ({ kind: "folder", path, count })),
+      ...files.map((file) => ({ kind: "file", path: file.path, file })),
+    ], (it) => it.path);
+    const siblingPaths = entries.map((e) => e.path);
+    const reorderSibling = async (fromPath, toPath, after) => {
+      if (!fromPath || fromPath === toPath) return;
+      const next = siblingPaths.filter((x) => x !== fromPath);
+      const ti = next.indexOf(toPath);
+      if (ti < 0) return;
+      next.splice(ti + (after ? 1 : 0), 0, fromPath);
+      await p.saveTreeOrder(nodeKey, next);
+      this.render();
+    };
+    const moveSiblingBy = async (path, dir) => {
+      const i = siblingPaths.indexOf(path), j = i + dir;
+      if (i < 0 || j < 0 || j >= siblingPaths.length) return;
+      const next = [...siblingPaths];
+      [next[i], next[j]] = [next[j], next[i]];
+      await p.saveTreeOrder(nodeKey, next);
+      this.render();
+    };
+    const treeCtx = { containerKey: nodeKey, siblingPaths, reorderSibling };
+
+    for (const entry of entries) {
+      if (entry.kind === "file") {
+        this.renderSingleFileRow(parent, entry.file, depth, typeKey, treeCtx);
+        continue;
+      }
+      const { path, count } = entry;
       const key = p.folderKey(typeKey, path);
       const r = parent.createDiv("ot-nav-row ot-folder-row");
+      r.dataset.navKey = key;
       r.style.paddingLeft = `${8 + depth * 16}px`;
       if (key === this.selected) r.addClass("is-selected");
       const custom = p.settings.types[key];
       const ic = r.createSpan("ot-folder-icon");
       const iz = !custom?.icon && p.iconizeInfo(path);
-      if (custom?.icon || custom?.color) paintIcon(ic, custom.icon || "folder", custom.color || p.colorFor(typeKey));
-      else if (!(iz && p.drawIconize(ic, iz))) setIcon(ic, p.settings.expanded[key] ? "folder-open" : "folder");
+      if (custom?.icon) paintIcon(ic, custom.icon, custom.color || p.colorFor(typeKey));
+      else if (iz) {
+        const col = iz.color || custom?.color;
+        if (col && col !== NO_COLOR) {
+          ic.addClass("ot-icon");
+          ic.style.setProperty("--ot-color", col);
+        }
+        if (!p.drawIconize(ic, { name: iz.name, color: col || undefined })) {
+          if (col) paintIcon(ic, "folder", col);
+          else setIcon(ic, p.settings.expanded[key] ? "folder-open" : "folder");
+        }
+      } else if (custom?.color) paintIcon(ic, "folder", custom.color);
+      else setIcon(ic, p.settings.expanded[key] ? "folder-open" : "folder");
       r.createSpan({ cls: "ot-nav-label", text: path.split("/").pop() });
       if (p.settings.showCounts) r.createSpan({ cls: "ot-count", text: String(count) });
       const pal = r.createSpan("clickable-icon ot-row-edit");
       setIcon(pal, "palette");
       pal.setAttr("aria-label", "Change icon & color");
       pal.onclick = (e) => { e.stopPropagation(); new TypeConfigModal(p, key, () => this.render()).open(); };
-      r.onclick = () => this.select(key);
+      r.onclick = (evt) => this.select(key, { evt });
+
+      r.draggable = !Platform.isMobile;
+      r.ondragstart = (e) => {
+        this._treeDrag = { containerKey: nodeKey, path, kind: "folder" };
+        try { e.dataTransfer.setData("text/ot-tree", path); } catch (err) {}
+        e.dataTransfer.effectAllowed = "move";
+        r.addClass("is-dragging");
+      };
+      r.ondragend = () => { this._treeDrag = null; r.removeClass("is-dragging"); };
+      r.ondragover = (e) => {
+        const td = this._treeDrag;
+        const sameParent = td && td.containerKey === nodeKey && td.path !== path;
+        const hasFiles = e.dataTransfer?.types?.includes("text/ot-files");
+        if (!sameParent && !hasFiles) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        r.removeClass("ot-drop-before", "ot-drop-after", "ot-drop-folder");
+        if (sameParent && td.kind === "folder") {
+          const after = e.offsetY > r.offsetHeight / 2;
+          r.addClass(after ? "ot-drop-after" : "ot-drop-before");
+        } else if (sameParent && td.kind === "file") {
+          const ratio = r.offsetHeight ? e.offsetY / r.offsetHeight : 0.5;
+          if (ratio < 0.28) r.addClass("ot-drop-before");
+          else if (ratio > 0.72) r.addClass("ot-drop-after");
+          else r.addClass("ot-drop-folder");
+        } else {
+          r.addClass("ot-drop-folder");
+        }
+      };
+      r.ondragleave = () => r.removeClass("ot-drop-before", "ot-drop-after", "ot-drop-folder");
+      r.ondrop = async (e) => {
+        const dropBefore = r.hasClass("ot-drop-before");
+        const dropAfter = r.hasClass("ot-drop-after");
+        const td = this._treeDrag;
+        this._treeDrag = null;
+        r.removeClass("ot-drop-before", "ot-drop-after", "ot-drop-folder");
+        if ((dropBefore || dropAfter) && td && td.containerKey === nodeKey && td.path !== path) {
+          e.preventDefault();
+          await reorderSibling(td.path, path, dropAfter);
+          return;
+        }
+        const raw = e.dataTransfer?.getData("text/ot-files");
+        if (!raw) return;
+        e.preventDefault();
+        let paths = [];
+        try { paths = JSON.parse(raw); } catch (err) {}
+        const moveList = paths.map((fp) => this.app.vault.getAbstractFileByPath(fp)).filter((f) => f && f.extension);
+        if (moveList.length) await this.moveFilesToFolder(moveList, path);
+      };
       r.oncontextmenu = (evt) => {
         const m = new Menu();
         m.addItem((i) => i.setTitle("New note").setIcon("square-pen").onClick(() => p.newNoteIn(path)));
         m.addItem((i) => i.setTitle("New folder").setIcon("folder-plus").onClick(() => p.newFolderIn(path)));
         m.addSeparator();
+        const sIdx = siblingPaths.indexOf(path);
+        if (sIdx > 0) m.addItem((i) => i.setTitle("Move up").setIcon("arrow-up").onClick(() => moveSiblingBy(path, -1)));
+        if (sIdx >= 0 && sIdx < siblingPaths.length - 1) m.addItem((i) => i.setTitle("Move down").setIcon("arrow-down").onClick(() => moveSiblingBy(path, 1)));
+        if (p.settings.treeOrder?.[key]?.length) {
+          m.addItem((i) => i.setTitle("Reset child sort order").setIcon("rotate-ccw").onClick(async () => { await p.resetTreeOrder(key); this.render(); }));
+        }
         m.addItem((i) => i.setTitle("Change icon & color…").setIcon("palette").onClick(() =>
           new TypeConfigModal(p, key, () => this.render()).open()));
         m.addItem((i) => i.setTitle("Archive folder").setIcon("archive").onClick(() => p.setArchived(path, true)));
@@ -4541,6 +7578,7 @@ class TypefoldView extends ItemView {
           new NewTypeModal(p, { folder: path, label: path.split("/").pop() }).open()));
         const fnote = p.folderNoteOf(path);
         if (fnote) m.addItem((i) => i.setTitle("Open folder note").setIcon("file-text").onClick(() => this.app.workspace.getLeaf(false).openFile(fnote)));
+        else if (p.fnSettings().enabled) m.addItem((i) => i.setTitle("Make folder note for this").setIcon("folder-plus").onClick(() => p.createAndOpenFolderNote(path, typeKey)));
         const tf = this.app.vault.getAbstractFileByPath(path);
         if (tf instanceof TFolder) {
           m.addSeparator();
@@ -4554,7 +7592,6 @@ class TypefoldView extends ItemView {
       };
       this.renderFolderTree(parent, typeKey, path, depth + 1, r);
     }
-    this.renderFileRows(parent, files, depth, typeKey);
   }
 
   makeSortable(r, key, types) {
@@ -4615,10 +7652,24 @@ class TypefoldView extends ItemView {
     if (isType) {
       menu.addItem((i) => i.setTitle("Move up").setIcon("arrow-up").onClick(() => this.moveType(key, -1)));
       menu.addItem((i) => i.setTitle("Move down").setIcon("arrow-down").onClick(() => this.moveType(key, 1)));
+      if (p.settings.treeOrder?.[key]?.length) {
+        menu.addItem((i) => i.setTitle("Reset child sort order").setIcon("rotate-ccw").onClick(async () => { await p.resetTreeOrder(key); this.render(); }));
+      }
     }
     menu.addItem((i) => i.setTitle(p.isPinned("type", key) ? "Unpin" : "Pin").setIcon("pin").onClick(() => p.togglePin("type", key)));
     menu.addItem((i) => i.setTitle("Change icon & color…").setIcon("palette").onClick(() => new TypeConfigModal(p, key).open()));
+    if (isType && p.typePagesAllowed(key)) {
+      menu.addItem((i) => i.setTitle("Change banner…").setIcon("image").onClick(async () => {
+        const page = await p.typeNoteFor(key);
+        if (page) new BannerPickerModal(p, page).open();
+      }));
+    }
     if (isType) menu.addItem((i) => i.setTitle("Show tasks").setIcon("circle-check").onClick(() => p.openTasks(key)));
+    if (isType && p.typeRoot(key) && p.fnSettings().enabled) {
+      const root = p.typeRoot(key), fn = p.folderNoteOf(root);
+      if (fn) menu.addItem((i) => i.setTitle("Open folder note").setIcon("file-text").onClick(() => this.app.workspace.getLeaf(false).openFile(fn)));
+      else menu.addItem((i) => i.setTitle("Make folder note for this").setIcon("folder-plus").onClick(() => p.createAndOpenFolderNote(root, key)));
+    }
     if (isType && p.settings.openBaseOnClick !== false) menu.addItem((i) => {
       const off = !!p.settings.types[key]?.noPage;
       i.setTitle(off ? "Use a type page" : "Don't use a type page").setIcon(off ? "file-plus" : "file-x").onClick(async () => {
@@ -4654,7 +7705,7 @@ class TypefoldView extends ItemView {
     add("action", p.isPinned("note", file.path) ? "Unpin" : "Pin", "pin", () => p.togglePin("note", file.path));
     const arch = p.isArchived(file.path);
     add("action", arch ? "Unarchive" : "Archive", arch ? "archive-restore" : "archive", () => p.setArchived(file.path, !arch));
-    add("action", "Make a copy", "files", async () => {
+    add("action", "Duplicate", "files", async () => {
       const dir = file.parent && !file.parent.isRoot() ? file.parent.path + "/" : "";
       const path = app.vault.getAvailablePath ? app.vault.getAvailablePath(dir + file.basename, file.extension) : dir + file.basename + " 1." + file.extension;
       const copy = await app.vault.copy(file, path);
@@ -4662,11 +7713,95 @@ class TypefoldView extends ItemView {
     });
     add("action", "Rename…", "pencil", () => app.fileManager.promptForFileRename(file));
     if (file.extension === "md") add("action", "Icon & color…", "palette", () => new NoteIconModal(p, file).open());
+    if (p.canMakeFolderNoteForFile(file)) add("action", "Make folder note for this", "folder-plus", () => p.makeFolderNoteForFile(file));
     extra?.(m);
     add("danger", "Delete", "trash-2", () => app.fileManager.promptForDeletion(file), true);
     const ours = new Set(m.items || []);
     app.workspace.trigger("file-menu", m, file, "file-explorer-context-menu", this.leaf);
     stripForeignIconItems(m, ours);
+    m.showAtMouseEvent(evt);
+  }
+
+  /** bulk right-click menu when multiple files are selected in the sidebar or list pane */
+  multiNoteMenu(evt, files) {
+    if (!files.length) return;
+    if (files.length === 1) return this.noteMenu(evt, files[0]);
+    const p = this.plugin;
+    const app = this.app;
+    const m = new Menu();
+    const mdFiles = files.filter((f) => f.extension === "md");
+    m.addItem((i) => i.setTitle(`${files.length} items selected`).setIcon("check-square").setDisabled(true));
+    m.addSeparator();
+    m.addItem((i) => i.setTitle("Open in new tabs").setIcon("file-plus").onClick(async () => {
+      for (const f of files) await app.workspace.getLeaf("tab").openFile(f);
+    }));
+    if (mdFiles.length) {
+      m.addItem((i) => {
+        i.setTitle("Types").setIcon("shapes");
+        const sub = i.setSubmenu?.();
+        const target = sub || m;
+        for (const t of p.visibleTypes({ all: true })) {
+          const allHave = mdFiles.every((f) => p.typesOfFile(f).includes(t.key));
+          target.addItem((s2) => s2.setTitle(sub ? t.label : `Type: ${t.label}`).setIcon(p.iconFor(t.key)).setChecked(allHave).onClick(async () => {
+            const wantOn = !allHave;
+            for (const f of mdFiles) {
+              const has = p.typesOfFile(f).includes(t.key);
+              if (wantOn && !has) await p.toggleFileType(f, t.key);
+              else if (!wantOn && has && !p.folderTypesOf(f).includes(t.key)) await p.toggleFileType(f, t.key);
+            }
+          }));
+        }
+      });
+    }
+    m.addItem((i) => i.setTitle("Move to folder…").setIcon("folder-input").onClick(() => {
+      new FolderPickerModal(p, (folderPath) => this.moveFilesToFolder(files, folderPath)).open();
+    }));
+    const allPinned = files.every((f) => p.isPinned("note", f.path));
+    m.addItem((i) => i.setTitle(allPinned ? "Unpin all" : "Pin all").setIcon("pin").onClick(async () => {
+      for (const f of files) {
+        const pinned = p.isPinned("note", f.path);
+        if (allPinned ? pinned : !pinned) await p.togglePin("note", f.path);
+      }
+      this.clearMultiSel();
+    }));
+    const allArch = files.every((f) => p.isArchived(f.path));
+    m.addItem((i) => i.setTitle(allArch ? "Unarchive all" : "Archive all").setIcon(allArch ? "archive-restore" : "archive").onClick(async () => {
+      for (const f of files) await p.setArchived(f.path, !allArch);
+      this.clearMultiSel();
+    }));
+    m.addItem((i) => i.setTitle("Duplicate").setIcon("files").onClick(async () => {
+      let n = 0;
+      for (const f of files) {
+        const dir = f.parent && !f.parent.isRoot() ? f.parent.path + "/" : "";
+        const path = app.vault.getAvailablePath ? app.vault.getAvailablePath(dir + f.basename, f.extension) : dir + f.basename + " 1." + f.extension;
+        await app.vault.copy(f, path);
+        n++;
+      }
+      this.clearMultiSel();
+      new Notice(`Duplicated ${n} ${n === 1 ? "file" : "files"}.`);
+    }));
+    const fnEligible = files.filter((f) => p.canMakeFolderNoteForFile(f));
+    if (fnEligible.length) {
+      m.addItem((i) => i.setTitle("Make folder note for these").setIcon("folder-plus").onClick(async () => {
+        for (const f of fnEligible) await p.makeFolderNoteForFile(f);
+        this.clearMultiSel();
+      }));
+    }
+    m.addItem((i) => i.setTitle("Clear selection").setIcon("x").onClick(() => this.clearMultiSel()));
+    m.addSeparator();
+    m.addItem((i) => {
+      i.setTitle(`Delete ${files.length} items…`).setIcon("trash-2").onClick(() => {
+        new ConfirmModal(p, `Delete ${files.length} items?`, "The selected files will be moved to the trash.", "Delete", async () => {
+          for (const f of files) {
+            try { await app.vault.trash(f, true); } catch (e) {}
+          }
+          this.clearMultiSel();
+          p.rebuild();
+          new Notice(`Deleted ${files.length} items.`);
+        }, true).open();
+      });
+      i.setWarning?.(true);
+    });
     m.showAtMouseEvent(evt);
   }
 
@@ -4699,7 +7834,16 @@ class TypefoldView extends ItemView {
     const pr = this.listPrefs(key);
     const files = [...this.plugin.filesFor(key)];
     const sign = pr.dir === "asc" ? 1 : -1;
-    if (pr.sort === "title") files.sort((a, b) => sign * -a.basename.localeCompare(b.basename, undefined, { numeric: true }));
+    if (pr.sort === "manual") {
+      const order = this.plugin.settings.listOrder?.[key] || [];
+      const rank = new Map(order.map((fp, i) => [fp, i]));
+      files.sort((a, b) => {
+        const ra = rank.has(a.path) ? rank.get(a.path) : Infinity;
+        const rb = rank.has(b.path) ? rank.get(b.path) : Infinity;
+        if (ra !== rb) return ra - rb;
+        return a.basename.localeCompare(b.basename, undefined, { numeric: true });
+      });
+    } else if (pr.sort === "title") files.sort((a, b) => sign * -a.basename.localeCompare(b.basename, undefined, { numeric: true }));
     else files.sort((a, b) => sign * (this.sortTime(a, pr.sort) - this.sortTime(b, pr.sort)));
     return files;
   }
@@ -5047,19 +8191,41 @@ class TypefoldView extends ItemView {
       setIcon(back, "chevron-left");
       back.onclick = () => this.select(null);
     }
-    paintIcon(header.createSpan("ot-list-icon"), p.iconFor(key), key.startsWith("smart:") ? "#8E8E93" : p.colorFor(key));
+    const headerIconInfo = fk ? p.nearestIconForFolder(fk.path, fk.type) : null;
+    const iconEl = fk
+      ? p.paintResolvedIcon(header.createSpan("ot-list-icon"), headerIconInfo, "folder", p.colorFor(key))
+      : paintIcon(header.createSpan("ot-list-icon"), p.iconFor(key), key.startsWith("smart:") ? "#8E8E93" : p.colorFor(key));
     if (fk) {
       const root = p.typeRoot(fk.type);
-      const crumbs = header.createSpan({ cls: "ot-list-crumbs" });
-      const tl = crumbs.createSpan({ cls: "ot-crumb", text: p.labelFor(fk.type) });
-      tl.onclick = () => this.select(fk.type);
-      const rel = fk.path.slice(root ? root.length + 1 : 0).split("/");
-      rel.forEach((seg, i) => {
-        crumbs.createSpan({ cls: "ot-crumb-sep", text: "›" });
-        const path = (root ? root + "/" : "") + rel.slice(0, i + 1).join("/");
-        const c = crumbs.createSpan({ cls: "ot-crumb" + (i === rel.length - 1 ? " ot-list-title" : ""), text: seg });
-        if (i < rel.length - 1) c.onclick = () => this.select(p.folderKey(fk.type, path));
-      });
+      const underRoot = root && fk.path.startsWith(root + "/");
+      const rel = underRoot ? fk.path.slice(root.length + 1).split("/") : fk.path.split("/");
+      const curName = rel[rel.length - 1] || label;
+      const ancestors = [{ label: p.labelFor(fk.type), icon: isImageIcon(p.iconFor(fk.type)) ? "shapes" : p.iconFor(fk.type), key: fk.type }];
+      for (let i = 0; i < rel.length - 1; i++) {
+        const apath = underRoot ? `${root}/${rel.slice(0, i + 1).join("/")}` : rel.slice(0, i + 1).join("/");
+        const akey = p.folderKey(fk.type, apath);
+        const aic = p.settings.types[akey]?.icon;
+        ancestors.push({ label: rel[i], icon: aic && !isImageIcon(aic) ? aic : "folder", key: akey });
+      }
+      const fullPath = [p.labelFor(fk.type), ...rel].join(" › ");
+      const titleEl = header.createSpan({ cls: "ot-list-title ot-list-folder-title", text: curName });
+      const showParents = (evt) => {
+        evt.preventDefault();
+        const m = new Menu();
+        for (const a of ancestors) {
+          m.addItem((i) => i.setTitle(a.label).setIcon(a.icon || "folder").onClick(() => this.select(a.key)));
+        }
+        const fnote = p.folderNoteOf(fk.path);
+        if (fnote) {
+          m.addSeparator();
+          m.addItem((i) => i.setTitle("Open folder note").setIcon("file-text").onClick(() => this.app.workspace.getLeaf(false).openFile(fnote)));
+        }
+        m.showAtMouseEvent(evt);
+      };
+      for (const target of [iconEl, titleEl]) {
+        target.setAttr("aria-label", `${fullPath} · Right-click for parent folders`);
+        target.oncontextmenu = showParents;
+      }
     } else header.createSpan({ cls: "ot-list-title", text: label });
     header.createSpan({ cls: "ot-list-count", text: String(files.length) });
     if (!withBack) {
@@ -5083,7 +8249,7 @@ class TypefoldView extends ItemView {
     if (!isCal && !isRecent) hbtn("arrow-up-down", "Sort", (evt) => {
       const m = new Menu();
       m.addItem((i) => i.setTitle("Sort by").setIsLabel?.(true) ?? i.setTitle("Sort by").setDisabled(true));
-      for (const [v, t, ic] of [["title", "Title", "type"], ["created", "Created time", "calendar-plus"], ["edited", "Last edited time", "pencil"]]) {
+      for (const [v, t, ic] of [["manual", "Manual (drag)", "grip-vertical"], ["title", "Title", "type"], ["created", "Created time", "calendar-plus"], ["edited", "Last edited time", "pencil"]]) {
         m.addItem((i) => i.setTitle(t).setIcon(ic).setChecked(pr.sort === v).onClick(() => this.setListPref(key, { sort: v })));
       }
       m.addSeparator();
@@ -5195,11 +8361,26 @@ class TypefoldView extends ItemView {
             const h = parent.createDiv("ot-group ot-folder-group");
             h.dataset.depth = String(depth);
             h.toggleClass("is-collapsed", closed);
-            setIcon(h.createSpan("ot-group-chev"), "chevron-down");
-            setIcon(h.createSpan("ot-group-icon"), closed ? "folder" : "folder-open");
+            const chev = h.createSpan("ot-group-chev");
+            setIcon(chev, "chevron-down");
+            chev.onclick = (e) => {
+              e.stopPropagation();
+              closed ? this.opened.add(id) : this.opened.delete(id);
+              draw();
+            };
+            const fi = p.nearestIconForFolder(kid.path, fk ? fk.type : (!key.includes(":") ? key : null));
+            const gic = h.createSpan("ot-group-icon");
+            if (fi) p.paintResolvedIcon(gic, fi, closed ? "folder" : "folder-open", NO_COLOR);
+            else setIcon(gic, closed ? "folder" : "folder-open");
             h.createSpan({ cls: "ot-group-label", text: kid.name });
             h.createSpan({ cls: "ot-group-count", text: String(kid.total) });
-            h.onclick = () => { closed ? this.opened.add(id) : this.opened.delete(id); draw(); };
+            h.onclick = (e) => {
+              const fn = p.folderNoteOf(kid.path);
+              if (closed) this.opened.add(id);
+              else if (!fn) this.opened.delete(id);
+              draw();
+              if (fn) p.openFromPanel(fn, e);
+            };
             const wrap = parent.createDiv("ot-group-items ot-folder-items");
             if (!closed) renderNode(wrap, kid, depth + 1);
           }
@@ -5255,18 +8436,113 @@ class TypefoldView extends ItemView {
     draw();
   }
 
-  bindFile(el, file) {
+  bindFile(el, file, treeCtx = null) {
     el.dataset.path = file.path;
-    el.onclick = (evt) => this.plugin.openFromPanel(file, evt);
+    el.addClass("ot-selectable-file");
+    if (this.multiSel?.has(file.path)) el.addClass("is-multi-selected");
+    el.onclick = (evt) => {
+      this.multiSel ||= new Set();
+      if (evt.shiftKey && this.lastAnchorPath) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        const pane = el.closest(".ot-pane") || this.contentEl;
+        const rows = [...pane.querySelectorAll(".ot-selectable-file")];
+        const paths = rows.map((r) => r.dataset.path).filter(Boolean);
+        const a = paths.indexOf(this.lastAnchorPath), b = paths.indexOf(file.path);
+        if (a >= 0 && b >= 0) {
+          const [lo, hi] = a < b ? [a, b] : [b, a];
+          if (!evt.metaKey && !evt.ctrlKey) this.multiSel.clear();
+          for (let i = lo; i <= hi; i++) this.multiSel.add(paths[i]);
+        } else {
+          this.multiSel.add(file.path);
+        }
+        this.syncMultiSelDom();
+        return;
+      }
+      if (evt.metaKey || evt.ctrlKey) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        if (this.multiSel.has(file.path)) this.multiSel.delete(file.path);
+        else this.multiSel.add(file.path);
+        this.lastAnchorPath = file.path;
+        this.syncMultiSelDom();
+        return;
+      }
+      if (this.multiSel.size) this.clearMultiSel();
+      this.lastAnchorPath = file.path;
+      this.plugin.openFromPanel(file, evt);
+    };
     el.onmouseover = (evt) => this.app.workspace.trigger("hover-link", {
       event: evt, source: VIEW_TYPE, hoverParent: this, targetEl: el, linktext: file.path,
     });
-    el.oncontextmenu = (evt) => this.noteMenu(evt, file);
+    el.oncontextmenu = (evt) => {
+      if (this.multiSel?.size > 1 && this.multiSel.has(file.path)) return this.multiNoteMenu(evt, this.selectedFiles());
+      if (this.multiSel?.size) this.clearMultiSel();
+      this.noteMenu(evt, file);
+    };
     el.draggable = !Platform.isMobile;
     el.ondragstart = (evt) => {
+      if (treeCtx) this._treeDrag = { containerKey: treeCtx.containerKey, path: file.path, kind: "file" };
+      else if (el.classList.contains("ot-item")) this._listDrag = { key: this.selected, path: file.path };
+      el.addClass("is-dragging");
+      const paths = this.multiSel?.size > 1 && this.multiSel.has(file.path) ? [...this.multiSel] : [file.path];
+      try { evt.dataTransfer.setData("text/ot-files", JSON.stringify(paths)); } catch (e) {}
       const dm = this.app.dragManager;
-      if (dm) dm.onDragStart(evt, dm.dragFile(evt, file));
+      if (dm) dm.onDragStart(evt, paths.length > 1 && dm.dragFiles ? dm.dragFiles(evt, this.selectedFiles()) : dm.dragFile(evt, file));
     };
+    el.ondragend = () => {
+      this._treeDrag = null;
+      this._listDrag = null;
+      el.removeClass("is-dragging");
+    };
+    if (treeCtx) {
+      el.ondragover = (e) => {
+        const td = this._treeDrag;
+        if (!td || td.containerKey !== treeCtx.containerKey || td.path === file.path) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const after = e.offsetY > el.offsetHeight / 2;
+        el.toggleClass("ot-drop-before", !after);
+        el.toggleClass("ot-drop-after", after);
+      };
+      el.ondragleave = () => el.removeClass("ot-drop-before", "ot-drop-after");
+      el.ondrop = async (e) => {
+        const td = this._treeDrag;
+        const after = el.hasClass("ot-drop-after");
+        this._treeDrag = null;
+        el.removeClass("ot-drop-before", "ot-drop-after");
+        if (!td || td.containerKey !== treeCtx.containerKey || td.path === file.path) return;
+        e.preventDefault();
+        await treeCtx.reorderSibling(td.path, file.path, after);
+      };
+    } else if (el.classList.contains("ot-item")) {
+      el.ondragover = (e) => {
+        const ld = this._listDrag;
+        if (!ld || ld.key !== this.selected || ld.path === file.path) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const after = e.offsetY > el.offsetHeight / 2;
+        el.toggleClass("ot-drop-before", !after);
+        el.toggleClass("ot-drop-after", after);
+      };
+      el.ondragleave = () => el.removeClass("ot-drop-before", "ot-drop-after");
+      el.ondrop = async (e) => {
+        const ld = this._listDrag;
+        const after = el.hasClass("ot-drop-after");
+        this._listDrag = null;
+        el.removeClass("ot-drop-before", "ot-drop-after");
+        if (!ld || ld.key !== this.selected || ld.path === file.path) return;
+        e.preventDefault();
+        const curPaths = this.sortedFiles(this.selected).map((f) => f.path);
+        const next = curPaths.filter((x) => x !== ld.path);
+        const ti = next.indexOf(file.path);
+        if (ti < 0) return;
+        next.splice(ti + (after ? 1 : 0), 0, ld.path);
+        this.plugin.settings.listOrder ||= {};
+        this.plugin.settings.listOrder[this.selected] = next;
+        await this.setListPref(this.selected, { sort: "manual" });
+      };
+    }
   }
 
   /** frontmatter properties these files use (candidates for "Show in list") */
@@ -5332,7 +8608,11 @@ class TypefoldView extends ItemView {
       const c = meta.createSpan({ cls: "ot-item-prop", text: typeof v === "string" && v.length > 40 ? v.slice(0, 40) + "…" : String(v) });
       c.setAttr("aria-label", k);
     }
-    if (disp.tags) for (const t of [...new Set(getAllTags(cache || {}) || [])].slice(0, 5)) meta.createSpan({ cls: "ot-item-tag", text: t });
+    if (disp.tags) for (const t of [...new Set(getAllTags(cache || {}) || [])].slice(0, 5)) {
+      const tcol = this.plugin.propChipColor("tags", t);
+      const s = meta.createSpan({ cls: "ot-item-tag" + (tcol ? " has-color" : ""), text: t });
+      if (tcol) s.style.setProperty("--ot-chip-color", tcol);
+    }
     // file type at the bottom right, small like the date
     if (file.extension !== "md") meta.createSpan({ cls: "ot-ext-badge", text: file.extension.toUpperCase() });
     const thumb = this.plugin.thumbnailFor(file);
@@ -5346,7 +8626,10 @@ class TypefoldView extends ItemView {
     const cover = card.createDiv("ot-card-cover");
     const src = p.thumbnailFor(file);
     if (src) cover.createEl("img", { attr: { src, loading: "lazy" } });
-    else paintIcon(cover.createDiv("ot-card-placeholder"), p.iconFor(p.typeOfFile(file) || key), p.colorFor(p.typeOfFile(file) || key));
+    else {
+      const li = p.linkIconFor(file.path, "");
+      p.paintResolvedIcon(cover.createDiv("ot-card-placeholder"), li, p.iconFor(p.typeOfFile(file) || key), p.colorFor(p.typeOfFile(file) || key));
+    }
     card.createDiv({ cls: "ot-card-title", text: file.basename });
     if (file.extension !== "md") card.createDiv("ot-card-ext").createSpan({ cls: "ot-ext-badge", text: file.extension.toUpperCase() });
     this.bindFile(card, file);
@@ -5399,11 +8682,14 @@ class TypefoldView extends ItemView {
     const type = leaf?.view?.getViewType?.();
     if (type === HOME_VIEW) return "smart:home";
     if (type === TASKS_VIEW) return p.calendarMerged() ? "smart:calendar" : "smart:tasks";
+    if (type === TAG_VIEW && leaf?.view?.tag) return "tag:" + leaf.view.tag;
     const file = leaf?.view?.file;
     if (!file) return null;
     if (p.homeFile()?.path === file.path) return "smart:home";
     const tk = p.typePageKey(file) || Object.keys(p.settings.types).find((k) => !k.includes(":") && p.typeNotePath(k) === file.path);
-    return tk || null;
+    if (tk) return tk;
+    const fnFolder = p.folderOfFolderNote(file);
+    return fnFolder ? p.folderSelectKey(fnFolder.path) : null;
   }
 
   markActive() {
@@ -5445,7 +8731,7 @@ class BannerPickerModal extends SuggestModal {
     const ql = q.toLowerCase();
     const out = this.images.filter((f) => !ql || f.path.toLowerCase().includes(ql)).slice(0, 60).map((f) => ({ file: f }));
     // borrow a banner from a folder above or from an object type
-    if (this.file && !this.plugin.isFolderNote?.(this.file)) {
+    if (this.file && !this.plugin.typePageKey?.(this.file)) {
       const srcs = this.plugin.bannerSources(this.file)
         .filter((x) => !ql || "default banner same as".includes(ql) || x.label.toLowerCase().includes(ql));
       out.unshift(...srcs.map((x) => ({ borrow: x })));
@@ -5460,7 +8746,7 @@ class BannerPickerModal extends SuggestModal {
       else {
         const sw = el.createDiv("ot-banner-option-img ot-banner-option-gen");
         sw.style.setProperty("--ot-color", x.banner.color);
-        setIcon(sw, x.banner.icon);
+        setIcon(sw, isImageIcon(x.banner.icon) ? "shapes" : x.banner.icon);
       }
       const t = el.createDiv("ot-banner-option-text");
       const cur = this.plugin.defaultBannerSource(this.file);
@@ -5488,6 +8774,28 @@ class BannerPickerModal extends SuggestModal {
 class TaskBgModal extends BannerPickerModal {
   constructor(plugin, onPick) { super(plugin, null); this.onPick = onPick; this.setPlaceholder("Pick a background image, or paste an image URL"); }
   onChooseSuggestion(item) { this.onPick(item.url || item.file.path); }
+}
+
+/** folder picker for moving multiple selected files at once */
+class FolderPickerModal extends SuggestModal {
+  constructor(plugin, onPick) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.onPick = onPick;
+    this.setPlaceholder("Move selected files to folder…");
+    this.folders = plugin.app.vault.getAllLoadedFiles()
+      .filter((f) => f instanceof TFolder)
+      .map((f) => f.path)
+      .sort((a, b) => a.localeCompare(b));
+  }
+  getSuggestions(q) {
+    const ql = q.trim().toLowerCase();
+    return this.folders.filter((p) => !ql || p.toLowerCase().includes(ql)).slice(0, 80);
+  }
+  renderSuggestion(path, el) {
+    el.createDiv({ text: path === "/" ? "/ (Vault root)" : path });
+  }
+  onChooseSuggestion(path) { this.onPick(path); }
 }
 
 class TextPromptModal extends Modal {
@@ -5526,13 +8834,16 @@ class ConfirmModal extends Modal {
 
 /* ───────────── What's new + guide (opens once after an update) ───────────── */
 const WHATS_NEW = {
-  version: "1.2.0",
+  version: "1.3.0",
   items: [
-    ["file-text", "Properties under the title", "Each note can show its properties in a box under the title, written in Markdown. Edit a value right there. Right-click a property to rename it, change its type, choose when it shows (always, when filled, never), move or remove it — or drag it to a new place. The properties chip opens the box; prefer Obsidian's own? Settings → Notes → Properties view."],
-    ["image", "A Notion-like note top", "Banners can run across the whole note with the icon sitting on their edge, or stay as wide as the text (Settings → Notes → Banner width). Notes without a banner get a little more room above the icon."],
-    ["chevrons-right", "Breadcrumb", "The folders a note sits in, in a slim header bar that shows when you point at it — or above the title. Click a folder to show it in the sidebar; ⌘-click opens its folder note."],
-    ["palette", "Palettes and your own colours", "Pick icon colours from Apple, Notion, Pastel, Matcha or Mono palettes, or any colour with the colour picker. A note's colour now tints its big icon above the title too."],
-    ["shapes", "Icon packs and emoji", "Choose icons from Lucide, your Iconize icon packs or emoji, in tabs. Right-click menus show only Typefold's icon options for notes."],
+    ["tags", "Choose a note's types", "The type chips under the title open a picker: tick one or more object types for the note (saved in its type property). ⌘-click a chip to show the type in the sidebar."],
+    ["layout-grid", "Folder contents under the title", "Folder notes and type pages can show what's inside right under the title, as a List, a Gallery with previews or a Board, grouped by any property."],
+    ["hash", "Tag pages", "Click a tag to open a page of every note that has it — nested tags as a path, a tab for each object type, and List, Gallery or Board."],
+    ["palette", "Coloured property chips", "List properties show their values as chips. Pick from values you already use or type a new one, and give each value a colour (shared with Pretty Properties when it's installed)."],
+    ["type", "Note style", "Set a note's width and font from the bar under the title or the ⋯ menu. Turn it off in Settings → Notes → Note style picker."],
+    ["image", "Image icons", "Use an image (a link or a picture in your vault) as an icon, then drag and zoom to frame it. Notes can use the icon of the folder above them; breadcrumbs and links show folder icons too."],
+    ["panel-left", "Sidebar", "Reorder folders and notes with Move up / Move down. ⌘-click or Shift-click to select several, then open them in new tabs, move them to a folder or make folder notes. Turn any note into a folder note from its ⋯ menu."],
+    ["square", "Smaller banners by default", "Banners now sit inside the text width by default; full-width covers are still in Settings → Notes → Banner width. Property values keep their line breaks."],
   ],
 };
 const GUIDE = [
@@ -6051,29 +9362,166 @@ function drawColorPicker(plugin, parent, d, onChange) {
   draw();
 }
 
-/** icon search and grid with tabs for Lucide, Iconize's icon packs (when installed) and emoji; reads and writes d.icon */
+/** icon search and grid with tabs for Lucide, Iconize's icon packs (when installed), emoji and images (URL or vault); reads and writes d.icon */
 function drawIconPicker(plugin, parent, d, onChange) {
   const box = parent.createDiv("ot-iconpick");
   const packs = (ICONIZE_API()?.getAllIconPacks?.() || []).filter((pk) => pk.prefix !== "Li");
-  const tabs = [["lucide", "Lucide"], ...(packs.length ? [["packs", "Icon packs"]] : []), ["emoji", "Emoji"]];
+  const tabs = [["lucide", "Lucide"], ...(packs.length ? [["packs", "Icon packs"]] : []), ["emoji", "Emoji"], ["image", "Image"]];
   let pack = tabs.some((t) => t[0] === plugin.settings.iconPack) ? plugin.settings.iconPack : "lucide";
-  if (/\p{Extended_Pictographic}/u.test(d.icon || "") && !/^[\w-]+$/.test(d.icon)) pack = "emoji";
+  if (isImageIcon(d.icon || "")) pack = "image";
+  else if (/\p{Extended_Pictographic}/u.test(d.icon || "") && !/^[\w-]+$/.test(d.icon)) pack = "emoji";
   else if (/^[A-Z]/.test(d.icon || "") && packs.length && !d.icon.startsWith("Li")) pack = "packs";
   const seg = box.createDiv("ot-tasks-seg ot-iconpick-tabs");
+  const urlRow = box.createDiv("ot-img-url-row");
+  const urlInp = urlRow.createEl("input", { cls: "ot-modal-input", type: "text", attr: { placeholder: "Paste image URL (https://…)" } });
+  const urlBtn = urlRow.createEl("button", { text: "Use URL" });
+  const urlErr = box.createDiv("ot-img-url-err");
+  urlErr.toggle(false);
+
+  // interactive resize & reposition studio for image icons (drag to move, slider / wheel to zoom)
+  const adjustBox = box.createDiv("ot-img-adjust");
+  const stage = adjustBox.createDiv("ot-img-stage");
+  stage.setAttr("aria-label", "Drag to reposition · scroll to resize");
+  const adjCtrl = adjustBox.createDiv("ot-img-adj-ctrl");
+  adjCtrl.createDiv({ cls: "ot-img-adj-hint", text: "Drag preview to reposition · slide to resize" });
+  const sizeRow = adjCtrl.createDiv("ot-img-adj-row");
+  sizeRow.createSpan({ text: "Size" });
+  const sizeSlider = sizeRow.createEl("input", { type: "range", attr: { min: "50", max: "300", step: "5", value: "100" } });
+  const sizePct = sizeRow.createSpan({ cls: "ot-img-adj-pct", text: "100%" });
+  const adjReset = adjCtrl.createEl("button", { cls: "ot-img-adj-reset", text: "Reset" });
+
+  const renderAdjust = () => {
+    const parsed = pack === "image" ? parseImageIcon(d.icon) : null;
+    const src = parsed ? resolveImageIconSrc(d.icon) : "";
+    adjustBox.toggle(!!(parsed && src));
+    if (!parsed || !src) return;
+    stage.empty();
+    const im = stage.createEl("img", { cls: "ot-img-icon", attr: { src, alt: "", referrerpolicy: "no-referrer" } });
+    applyImgIconTransform(im, parsed);
+    sizeSlider.value = String(Math.round(parsed.scale * 100));
+    sizePct.setText(`${Math.round(parsed.scale * 100)}%`);
+  };
+  const updateTransform = (scale, x, y) => {
+    const parsed = parseImageIcon(d.icon);
+    if (!parsed) return;
+    d.icon = formatImageIcon(parsed.raw, scale, x, y);
+    const im = stage.querySelector("img");
+    const next = parseImageIcon(d.icon);
+    applyImgIconTransform(im, next);
+    sizeSlider.value = String(Math.round(next.scale * 100));
+    sizePct.setText(`${Math.round(next.scale * 100)}%`);
+    onChange();
+  };
+  sizeSlider.oninput = () => {
+    const parsed = parseImageIcon(d.icon);
+    if (parsed) updateTransform(Number(sizeSlider.value) / 100, parsed.x, parsed.y);
+  };
+  adjReset.onclick = () => updateTransform(1, 0, 0);
+  stage.onpointerdown = (e) => {
+    const parsed = parseImageIcon(d.icon);
+    if (!parsed) return;
+    e.preventDefault();
+    try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+    const sw = stage.clientWidth || 76, sh = stage.clientHeight || 76;
+    const sx = e.clientX, sy = e.clientY, x0 = parsed.x, y0 = parsed.y, sc = parsed.scale;
+    const move = (ev) => {
+      const nx = x0 + ((ev.clientX - sx) / sw) * 100;
+      const ny = y0 + ((ev.clientY - sy) / sh) * 100;
+      updateTransform(sc, nx, ny);
+    };
+    const up = () => { stage.removeEventListener("pointermove", move); stage.removeEventListener("pointerup", up); stage.removeEventListener("pointercancel", up); };
+    stage.addEventListener("pointermove", move);
+    stage.addEventListener("pointerup", up);
+    stage.addEventListener("pointercancel", up);
+  };
+  stage.addEventListener("wheel", (e) => {
+    const parsed = parseImageIcon(d.icon);
+    if (!parsed) return;
+    e.preventDefault();
+    updateTransform(parsed.scale + (e.deltaY < 0 ? 0.08 : -0.08), parsed.x, parsed.y);
+  }, { passive: false });
+
+  const checkImgUrl = (u) => {
+    urlErr.toggle(false);
+    const probe = new Image();
+    probe.referrerPolicy = "no-referrer";
+    probe.onerror = () => {
+      if (parseImageIcon(d.icon)?.raw === u) {
+        urlErr.setText("Image failed to load — use a direct image URL (“Copy image address”), not a webpage link.");
+        urlErr.toggle(true);
+      }
+    };
+    probe.src = u;
+  };
+  const applyUrl = () => {
+    const u = normalizeImageUrl(urlInp.value);
+    if (!u) return;
+    if (!/^(https?:\/\/|data:image\/)/i.test(u)) { new Notice("Enter an http(s):// image URL."); return; }
+    if (u !== urlInp.value.trim()) urlInp.value = u;
+    d.icon = formatImageIcon(u, 1, 0, 0);
+    renderAdjust();
+    drawGrid();
+    onChange();
+    checkImgUrl(u);
+  };
+  urlBtn.onclick = applyUrl;
+  urlInp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); applyUrl(); } };
+  urlInp.oninput = () => {
+    const u = normalizeImageUrl(urlInp.value);
+    urlErr.toggle(false);
+    if (/^(https?:\/\/\S+|data:image\/\S+)/i.test(u)) {
+      if (u !== urlInp.value.trim()) urlInp.value = u;
+      d.icon = formatImageIcon(u, 1, 0, 0);
+      grid.querySelectorAll(".ot-img-cell").forEach((x) => x.removeClass("is-selected"));
+      renderAdjust();
+      onChange();
+      checkImgUrl(u);
+    }
+  };
+  const initParsed = parseImageIcon(d.icon);
+  if (initParsed && /^(https?:|data:image\/)/i.test(initParsed.raw)) urlInp.value = initParsed.raw;
   const search = box.createEl("input", { cls: "ot-modal-input", type: "text" });
   const grid = box.createDiv("ot-icon-grid");
+  const vaultImgs = () => plugin.app.vault.getFiles()
+    .filter((f) => IMG_EXT.includes(f.extension.toLowerCase()))
+    .sort((a, b) => b.stat.mtime - a.stat.mtime);
   const drawTabs = () => {
     seg.empty();
     for (const [id, label] of tabs) {
       const b = seg.createDiv({ cls: "ot-tasks-seg-btn" + (pack === id ? " is-active" : ""), text: label });
       b.onclick = () => { pack = id; drawTabs(); drawGrid(); };
     }
-    search.placeholder = pack === "emoji" ? "Search emoji…" : pack === "packs" ? "Search icon packs…" : "Search Lucide icons…";
+    urlRow.toggle(pack === "image");
+    if (pack !== "image") urlErr.toggle(false);
+    renderAdjust();
+    grid.toggleClass("is-img-grid", pack === "image");
+    search.placeholder = pack === "image" ? "Search vault images…" : pack === "emoji" ? "Search emoji…" : pack === "packs" ? "Search icon packs…" : "Search Lucide icons…";
   };
   const drawGrid = () => {
     grid.empty();
     grid.style.setProperty("--ot-color", d.color);
     const q = search.value.trim().toLowerCase();
+    if (pack === "image") {
+      const imgs = vaultImgs().filter((f) => !q || f.path.toLowerCase().includes(q)).slice(0, 80);
+      if (!imgs.length) { grid.createDiv({ cls: "ot-empty", text: "No vault images found" }); return; }
+      const curRaw = parseImageIcon(d.icon)?.raw;
+      for (const f of imgs) {
+        const val = formatImageIcon(f.path, 1, 0, 0);
+        const cell = grid.createDiv("ot-img-cell" + (curRaw === f.path ? " is-selected" : ""));
+        cell.dataset.raw = f.path;
+        cell.setAttr("aria-label", f.path);
+        cell.createEl("img", { attr: { src: plugin.app.vault.getResourcePath(f), alt: f.basename, loading: "lazy" } });
+        cell.onclick = () => {
+          d.icon = val;
+          urlInp.value = "";
+          urlErr.toggle(false);
+          grid.querySelectorAll(".ot-img-cell").forEach((x) => x.toggleClass("is-selected", x.dataset.raw === f.path));
+          renderAdjust();
+          onChange();
+        };
+      }
+      return;
+    }
     let ids;
     if (q) ids = searchIcons(q, 240, pack);
     else if (pack === "emoji") ids = EMOJI.map((e) => e[0]);
@@ -6125,9 +9573,14 @@ class NoteIconModal extends Modal {
   onOpen() {
     const p = this.plugin, f = this.file;
     const cur = p.noteIcon(f);
+    const pInfo = cur?.parent?.info;
     const d = {
-      icon: (cur?.iconize && (TypefoldPlugin.iconizeToLucide(cur.iconize.name) || cur.iconize.name)) || cur?.own?.icon || "file-text",
-      color: cur?.iconize?.color || cur?.own?.color || NO_COLOR,
+      icon: (cur?.iconize && (TypefoldPlugin.iconizeToLucide(cur.iconize.name) || cur.iconize.name))
+        || cur?.own?.icon
+        || (pInfo?.iconize && (TypefoldPlugin.iconizeToLucide(pInfo.iconize.name) || pInfo.iconize.name))
+        || pInfo?.icon
+        || "file-text",
+      color: cur?.iconize?.color || cur?.own?.color || pInfo?.color || NO_COLOR,
     };
     this.modalEl.addClass("ot-modal", "ot-config-modal");
     this.titleEl.setText(`Icon for “${f.basename}”`);
@@ -6136,8 +9589,29 @@ class NoteIconModal extends Modal {
     const pIcon = preview.createSpan();
     preview.createSpan({ cls: "ot-config-preview-label", text: f.basename });
 
+    const sources = p.iconSources(f);
+    if (sources.length) {
+      el.createDiv({ cls: "ot-config-label", text: "Use parent icon" });
+      const list = el.createDiv("ot-parent-icons");
+      const activeId = cur?.parent?.id || null;
+      for (const src of sources) {
+        const row = list.createDiv("ot-parent-icon-opt" + (activeId === src.id ? " is-active" : ""));
+        p.paintResolvedIcon(row.createSpan("ot-parent-icon-thumb"), src.info, "folder", NO_COLOR);
+        const txt = row.createDiv("ot-parent-icon-text");
+        txt.createDiv({ cls: "ot-parent-icon-label", text: `Same as ${src.label}` });
+        txt.createDiv({ cls: "ot-parent-icon-sub", text: src.kind });
+        if (activeId === src.id) setIcon(row.createSpan("ot-parent-icon-check"), "check");
+        row.onclick = async () => { await p.setParentIcon(f, src.id); this.close(); };
+      }
+    }
 
-    const refresh = () => paintIcon(pIcon, d.icon, d.color);
+    const refresh = () => {
+      if (cur?.parent && pInfo?.iconize && d.icon === (TypefoldPlugin.iconizeToLucide(pInfo.iconize.name) || pInfo.iconize.name) && d.color === (pInfo.color || NO_COLOR)) {
+        p.paintResolvedIcon(pIcon, pInfo, "file-text", NO_COLOR);
+      } else {
+        paintIcon(pIcon, d.icon, d.color);
+      }
+    };
     el.createDiv({ cls: "ot-config-label", text: "Color" });
     let icons;
     drawColorPicker(p, el, d, () => { icons?.recolor(); refresh(); });
@@ -6640,9 +10114,14 @@ class TypeModal extends Modal {
       c.icon = d.icon; c.color = d.color;
       if (p.iconizePlugin()) {
         const fk2 = p.parseFolderKey(key);
-        const isDefault = d.icon === "folder" && (!d.color || d.color === p.colorFor(fk2?.type || key));
-        if (fk2) { await p.writeIconize(fk2.path, isDefault ? null : d.icon, d.color); delete c.icon; if (isDefault) delete c.color; }
-        else for (const f of d.folders.filter(Boolean)) await p.writeIconize(f, d.icon, d.color);
+        if (isImageIcon(d.icon)) {
+          if (fk2) await p.writeIconize(fk2.path, null);
+          else for (const f of d.folders.filter(Boolean)) await p.writeIconize(f, null);
+        } else {
+          const isDefault = d.icon === "folder" && (!d.color || d.color === p.colorFor(fk2?.type || key));
+          if (fk2) { await p.writeIconize(fk2.path, isDefault ? null : d.icon, d.color); delete c.icon; if (isDefault) delete c.color; }
+          else for (const f of d.folders.filter(Boolean)) await p.writeIconize(f, d.icon, d.color);
+        }
       }
       if (mode === "edit") {
         c.folders = d.folders.map((x) => x.trim().replace(/\/$/, "")).filter(Boolean);
@@ -6659,7 +10138,9 @@ class TypeModal extends Modal {
         c.folderNotes = d.pages === "all" ? "all" : "none";
       }
       await p.saveSettings();
+      p._linkInfo = new Map();
       p.decorateAll();
+      p.app.workspace.updateOptions();
       if (mode === "edit" && d.pages === "all" && this.startPages !== "all") {
         for (const f of c.folders) await p.ensureFolderNotesUnder(f, p.labelFor(key), true);
       }
@@ -6727,7 +10208,6 @@ class TypefoldSettingTab extends PluginSettingTab {
 
       heading("Interface");
       toggle("Ribbon buttons", "Home and Typefold buttons in the left ribbon.", "showRibbon", false);
-      toggle("Status bar", "Backlink and property counts in the status bar (click the property count to show or hide properties).", "showStatusBar", false);
       toggle("Capacities look", "Tinted active tab and accent links.", "themeTweaks", false);
       new Setting(el).setName("Icons").setDesc("Which icons the icon picker opens on. Icon packs come from the Iconize plugin (Font Awesome, Boxicons, …) when it's installed; you can switch in the picker any time.")
         .addDropdown((d) => d.addOptions({ lucide: "Lucide (built in)", packs: "Icon packs (Iconize)", emoji: "Emoji" }).setValue(s.iconPack || "lucide")
@@ -6788,8 +10268,8 @@ class TypefoldSettingTab extends PluginSettingTab {
     if (this.tab === "notes") {
       heading("Above the title");
       toggle("Banner", "Show the cover / banner / image property above the title, and generated banners on type pages and folder notes.", "showBanner");
-      new Setting(el).setName("Banner width").setDesc("Full width: a cover across the whole note, with the icon sitting on its edge. Inside the text: a rounded banner as wide as the text.")
-        .addDropdown((d) => d.addOptions({ full: "Full width", inset: "Inside the text" }).setValue(s.bannerWidth || "full")
+      new Setting(el).setName("Banner width").setDesc("Inside the text (default): a rounded banner as wide as the text. Full width: a cover across the whole note, with the icon sitting on its edge.")
+        .addDropdown((d) => d.addOptions({ inset: "Inside the text", full: "Full width" }).setValue(s.bannerWidth || "inset")
           .onChange(async (v) => { s.bannerWidth = v; await p.saveSettings(false); p.decorateAll(); }));
       toggle("Note icons", "Icons you pick for single notes, shown above the title.", "showPageIcons", false);
       toggle("Breadcrumb", "The folders a note sits in. Click a folder to show it in the sidebar; ⌘-click opens its folder note.", "showBreadcrumb");
@@ -6809,11 +10289,74 @@ class TypefoldSettingTab extends PluginSettingTab {
           .onChange(async (v) => { s.propertiesView = v; await p.saveSettings(false); p.decorateAll(); }));
       new Setting(el).setName("Hide properties by default").setDesc("Use the properties chip or the status bar to show them.")
         .addToggle((t) => t.setValue(s.hideProperties).onChange(async (v) => {
-          s.hideProperties = v; p.propsVisible = !v; await p.saveSettings(false); p.updateStatus();
+          s.hideProperties = v; p.propsVisible = !v; await p.saveSettings(false);
         }));
       toggle("Type icons before links", "Prefix internal links with the linked note's type icon.", "linkIcons");
       toggle("Related", "At the bottom of a note: notes that link to it and notes it links to, grouped by type, as cards.", "showRelated");
       toggle("View tabs for Bases", "Show a base's views as tabs next to the result count, for .base files and bases embedded in notes.", "viewTabs");
+
+      heading("Note style (cssclasses)");
+      new Setting(el).setName("Note style picker")
+        .setDesc("Show a Width & Font picker in the note bar and ⋯ menu, and hide cssclasses from the properties box.")
+        .addToggle((t) => t.setValue(s.enableNoteStyle !== false).onChange(async (v) => {
+          s.enableNoteStyle = v;
+          await p.saveSettings(false);
+          p.bumpDeco(); p.decorateAll();
+          this.display();
+        }));
+      if (s.enableNoteStyle !== false) {
+        const renderStyleOptEditor = (title, desc, key, defaults) => {
+          const cur = (Array.isArray(s[key]) && s[key].length ? s[key] : defaults).map((o) => ({ label: o.label || "", cls: o.cls || "" }));
+          const commit = async () => {
+            s[key] = cur.filter((o) => o.label.trim());
+            await p.saveSettings(false);
+            p.bumpDeco(); p.decorateAll();
+          };
+          new Setting(el).setName(title).setDesc(desc)
+            .addButton((b) => b.setButtonText("Reset").onClick(async () => {
+              s[key] = defaults.map((o) => ({ ...o }));
+              await p.saveSettings(false);
+              p.bumpDeco(); p.decorateAll();
+              this.display();
+            }))
+            .addButton((b) => b.setButtonText("Add").setCta().onClick(async () => {
+              cur.push({ label: "Custom", cls: "" });
+              s[key] = cur;
+              await p.saveSettings(false);
+              this.display();
+            }));
+          const list = el.createDiv("ot-style-opt-list");
+          cur.forEach((opt, idx) => {
+            const row = list.createDiv("ot-style-opt-row");
+            const lInp = row.createEl("input", { type: "text", value: opt.label, attr: { placeholder: "Label (e.g. Serif)" } });
+            const cInp = row.createEl("input", { type: "text", value: opt.cls, attr: { placeholder: "cssclass (empty = default)" } });
+            lInp.onchange = () => { opt.label = lInp.value.trim(); commit(); };
+            cInp.onchange = () => { opt.cls = cInp.value.trim(); commit(); };
+            const rm = row.createDiv("clickable-icon");
+            setIcon(rm, "x");
+            rm.setAttr("aria-label", "Remove option");
+            rm.onclick = async () => {
+              cur.splice(idx, 1);
+              s[key] = cur.length ? cur : defaults.map((o) => ({ ...o }));
+              await p.saveSettings(false);
+              p.bumpDeco(); p.decorateAll();
+              this.display();
+            };
+          });
+        };
+        renderStyleOptEditor(
+          "Note width options",
+          "Each option toggles its CSS class in cssclasses (leave class empty for default width).",
+          "noteWidthOptions",
+          DEFAULT_SETTINGS.noteWidthOptions
+        );
+        renderStyleOptEditor(
+          "Font options",
+          "Each option toggles its CSS class in cssclasses (leave class empty for default font).",
+          "noteFontOptions",
+          DEFAULT_SETTINGS.noteFontOptions
+        );
+      }
 
       heading("Folder notes");
       new Setting(el).setName("Use folder notes")

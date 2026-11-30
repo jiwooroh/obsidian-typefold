@@ -20,7 +20,8 @@ Feels like too much? Almost every part of Typefold can be switched off — see [
 - Your types, each with its own icon and colour, and the full folder tree under each — subfolders, sub-subfolders and the files in them (PDFs and documents included, with a small file-type tag).
 - Shortcuts at the top — **Home**, **Inbox** (every note or document that isn't in a type) and **Calendar** — then small foldable **Favorites** (your core Bookmarks) and **Recents** sections, your **Object Types** and **Files**.
 - An optional second panel lists the selected type or folder: sort by title / created / edited, group by date, folder or any property, and choose what each row shows — a two-line preview, tags, any properties.
-- Expand / collapse everything in one click, drag to reorder types, archive what you don't need to see. Turn on **One folder open at a time** to keep a long tree short.
+- Expand / collapse everything in one click, drag to reorder types, reorder folders and notes with Move up / Move down, archive what you don't need to see.
+- ⌘-click or Shift-click to select several files, then open them in new tabs, move them to a folder or make folder notes. Turn on **One folder open at a time** to keep a long tree short.
 - Right-click anything for the file explorer's actions (open in new tab, rename, move, delete, open in default app…).
 - Can replace the core File explorer (breadcrumbs and "Reveal file" open here too).
 
@@ -51,7 +52,7 @@ Prefer them apart? *Settings → Sidebar → Calendar and Tasks as separate rows
 ### Object types, made your way
 One dialog for creating and editing a type, in three tabs:
 - **Basics** — one or more folders, and which **pages** to make: *Don't create*, *This folder* (a type page with a table of all its notes) or *Folder + subfolders* (plus a board page in every subfolder). Also where new notes go, whether notes elsewhere can join through their frontmatter, and whether the type shows on Home.
-- **Icon & color** — Lucide icons, your Iconize icon packs or emoji; colours from Apple, Notion, Pastel, Matcha or Mono palettes, or any colour you pick.
+- **Icon & color** — Lucide icons, your Iconize icon packs, emoji or an image (drag and zoom to frame it); colours from Apple, Notion, Pastel, Matcha or Mono palettes, or any colour you pick.
 - **Properties** — what every new note of this type starts with:
   1. **Common properties** the notes in that folder already use, most used first.
   2. **From the folder structure** — e.g. `School/2026-1/Statistics` → `semester: 2026-1`, `course: Statistics`.
@@ -65,11 +66,15 @@ One dialog for creating and editing a type, in three tabs:
 - With [Folder notes](https://github.com/lostpaul/obsidian-folder-notes), clicking a folder opens its folder note with a board of that folder's notes. Typefold only creates folder notes when you ask it to.
 
 ### Notes
-- A Notion-like top: a banner across the whole note with the icon sitting on its edge (or a banner as wide as the text), then the title, type chips, a properties chip, and buttons to set an icon or a banner.
-- **Properties under the title**: the properties chip opens an editable box, written in Markdown. Right-click a property to rename it, change its type, choose when it shows (always, when filled, never), move or remove it; drag to reorder. Prefer Obsidian's own Properties? *Settings → Notes → Properties view*.
+- A Notion-like top: a banner as wide as the text (or a cover across the whole note with the icon on its edge), then the title, type chips, a properties chip, and buttons to set an icon, a banner and the note's style.
+- **Types from the title bar**: the type chip opens a picker — tick one or more object types for the note.
+- **Note style**: set a note's width and font from the bar or the ⋯ menu.
+- **Folder contents** under folder notes and type pages, as a List, a Gallery with previews or a Board, grouped by any property.
+- **Properties under the title**: the properties chip opens an editable box, written in Markdown (line breaks kept). List values show as chips you can colour (shared with Pretty Properties when installed). Right-click a property to rename it, change its type, choose when it shows (always, when filled, never), move or remove it; drag to reorder. Prefer Obsidian's own Properties? *Settings → Notes → Properties view*.
 - **Breadcrumb**: the folders a note sits in, in a slim header bar that shows when you point at it, or above the title.
 - Banners can **Fill**, **Fit** or be dragged to a new position, or borrow the banner of a folder above the note or of its object type.
-- Links get a small icon of the linked note's type.
+- Links get a small icon of the linked note — its own, its folder's or its type's.
+- **Tag pages**: click a tag for a page of every note that has it, with a tab for each object type and List, Gallery or Board.
 - **Related** at the bottom: notes that link here and notes this one links to, grouped by type, as cards.
 
 ![Note header](docs/note.png)
@@ -92,7 +97,7 @@ Touch-sized rows and buttons, one pane at a time on phones, and the sidebar clos
 Settings are split into **General · Sidebar · Notes · Home · Tasks · Types · More**, and nearly everything has an on/off switch:
 
 - **Sidebar** — each shortcut, Favorites, Recents, Files, counts, the New & Search buttons, the footer, one folder open at a time.
-- **Notes** — banners (full width or inside the text), note icons, the breadcrumb, the properties box, chips under the title, related notes, type icons before links, view tabs for Bases, folder notes, type pages.
+- **Notes** — banners (inside the text or full width), note icons, the note style picker, the breadcrumb, the properties box, chips under the title, related notes, type icons before links, view tabs for Bases, folder notes, type pages.
 - **Home** — the greeting, the type cards (and which types), pinned and recently edited notes, weather, opening Home on startup.
 - **General** — ribbon buttons, the status bar, the new-tab search panel, the "what's new" window after updates.
 
