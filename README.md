@@ -21,7 +21,8 @@ Feels like too much? Almost every part of Typefold can be switched off — see [
 - Shortcuts at the top — **Home**, **Inbox** (every note or document that isn't in a type) and **Calendar** — then small foldable **Favorites** (your core Bookmarks) and **Recents** sections, your **Object Types** and **Files**.
 - An optional second panel lists the selected type or folder: sort by title / created / edited, group by date, folder or any property, and choose what each row shows — a two-line preview, tags, any properties.
 - Expand / collapse everything in one click, drag to reorder types, reorder folders and notes with Move up / Move down, archive what you don't need to see.
-- ⌘-click or Shift-click to select several files, then open them in new tabs, move them to a folder or make folder notes. Turn on **One folder open at a time** to keep a long tree short.
+- ⌘-click or Shift-click to select several files, then open them in new tabs, move them to a folder or make folder notes.
+- Drag files or folders in from Finder or Explorer onto a type or folder to copy them into your vault (nothing is overwritten). Choose where the **New** button puts notes: the current folder, the vault root or a folder you pick. Turn on **One folder open at a time** to keep a long tree short.
 - Right-click anything for the file explorer's actions (open in new tab, rename, move, delete, open in default app…).
 - Can replace the core File explorer (breadcrumbs and "Reveal file" open here too).
 
@@ -52,7 +53,7 @@ Prefer them apart? *Settings → Sidebar → Calendar and Tasks as separate rows
 ### Object types, made your way
 One dialog for creating and editing a type, in three tabs:
 - **Basics** — one or more folders, and which **pages** to make: *Don't create*, *This folder* (a type page with a table of all its notes) or *Folder + subfolders* (plus a board page in every subfolder). Also where new notes go, whether notes elsewhere can join through their frontmatter, and whether the type shows on Home.
-- **Icon & color** — Lucide icons, your Iconize icon packs, emoji or an image (drag and zoom to frame it); colours from Apple, Notion, Pastel, Matcha or Mono palettes, or any colour you pick.
+- **Icon & color** — Lucide icons, your Iconize icon packs, emoji or an image (drag and zoom to frame it); colours from Apple, Notion, Pastel, Matcha or Mono palettes, theme presets (Catppuccin, Nord, Rosé Pine, Dracula, Gruvbox…), palettes of your own, or any colour you pick.
 - **Properties** — what every new note of this type starts with:
   1. **Common properties** the notes in that folder already use, most used first.
   2. **From the folder structure** — e.g. `School/2026-1/Statistics` → `semester: 2026-1`, `course: Statistics`.
@@ -71,11 +72,14 @@ One dialog for creating and editing a type, in three tabs:
 ### Notes
 - A Notion-like top: a banner as wide as the text (or a cover across the whole note with the icon on its edge), then the title, type chips, a properties chip, and buttons to set an icon, a banner and the note's style.
 - **Types from the title bar**: the type chip opens a picker — tick one or more object types for the note.
-- **Note style**: set a note's width and font from the bar or the ⋯ menu. Font options are fonts you pick from those installed.
+- **Note style**: set a note's width and font from the bar or the ⋯ menu. Font options are fonts you pick from those installed; width options take any CSS length (px, em, %, ch…).
 - **Folder contents** under folder notes and type pages, as a List, a Gallery with previews or a Board, grouped by any property.
 - **Properties under the title**: the properties chip opens an editable box, written in Markdown (line breaks kept). List values show as chips you can colour (shared with Pretty Properties when installed). Right-click a property to rename it, change its type, choose when it shows (always, when filled, never), move or remove it; drag to reorder. Prefer Obsidian's own Properties? *Settings → Notes → Properties view*.
 - **Breadcrumb**: the folders a note sits in, in a slim header bar that shows when you point at it, or above the title.
 - Banners can **Fill**, **Fit** or be dragged to a new position, or borrow the banner of a folder above the note or of its object type. Right-click a banner to make it **full width** or **inside the text** for that page alone; full-width banners run up under the header bar.
+- **On any note**: turn on *Show on all notes* to give regular notes a banner, icon and title bar too, and choose what shows in Live Preview, Reading view and Source mode.
+- **PDF export** keeps the banner, icon and, if you like, types, properties and tags.
+- **Links under the title**: a chip opens the notes that link here and the notes this one links to.
 - **Light and dark banners**: put a same-named copy of a banner image in a `dark` folder next to it, and it's used whenever Obsidian is in dark mode.
 - Links get a small icon of the linked note — its own, its folder's or its type's.
 - **Tag pages**: click a tag for a page of every note that has it, with a tab for each object type and List, Gallery or Board.
