@@ -841,7 +841,14 @@ class TypefoldPlugin extends Plugin {
       if (st && LEGACY_VIEWS[st.type]) l.setViewState({ ...st, type: LEGACY_VIEWS[st.type] });
     });
     const ours = [];
-    this.app.workspace.iterateAllLeaves((l) => { if (l.getViewState?.().type === VIEW_TYPE) ours.push(l); });
+    const mainOnlyTypes = new Set([HOME_VIEW, TASKS_VIEW, TAG_VIEW, COLLECTION_VIEW]);
+    const strayMain = [];
+    this.app.workspace.iterateAllLeaves((l) => {
+      const vt = l.getViewState?.().type;
+      if (vt === VIEW_TYPE) ours.push(l);
+      else if (mainOnlyTypes.has(vt) && l.getRoot?.() !== this.app.workspace.rootSplit) strayMain.push(l);
+    });
+    strayMain.forEach((l) => { try { l.detach(); } catch (e) {} });
     ours.sort((a, b) => (b.view instanceof TypefoldView) - (a.view instanceof TypefoldView));
     ours.slice(1).forEach((l) => l.detach());
     const keep = ours[0];
@@ -1007,11 +1014,44 @@ class TypefoldPlugin extends Plugin {
     return this._tplFolders.some((t) => f.path.startsWith(t));
   }
 
+  /** Always return a leaf in the main editor area (rootSplit), never inside a sidebar */
+  getMainLeaf(newTab = false) {
+    const ws = this.app.workspace;
+    const inRoot = (l) => !!l && l.getRoot?.() === ws.rootSplit;
+    if (!newTab) {
+      const recent = ws.getMostRecentLeaf?.(ws.rootSplit);
+      if (inRoot(recent) && !recent.pinned) return recent;
+      let firstRoot = null;
+      ws.iterateRootLeaves?.((l) => { if (!firstRoot && !l.pinned) firstRoot = l; });
+      if (firstRoot) return firstRoot;
+    }
+    if (typeof ws.createLeafInParent === "function" && ws.rootSplit) {
+      const recent = ws.getMostRecentLeaf?.(ws.rootSplit);
+      const parent = inRoot(recent) && recent.parent ? recent.parent : ws.rootSplit;
+      if (parent && parent !== ws.rootSplit) {
+        const created = ws.createLeafInParent(parent, (parent.children?.length || 0));
+        if (inRoot(created)) return created;
+      }
+    }
+    const tab = ws.getLeaf("tab");
+    if (inRoot(tab)) return tab;
+    if (typeof ws.createLeafInParent === "function" && ws.rootSplit) {
+      const created = ws.createLeafInParent(ws.rootSplit, 0);
+      if (inRoot(created)) return created;
+    }
+    return ws.getLeaf(true);
+  }
+  collapseMobileDrawer() {
+    if (Platform.isPhone || (Platform.isMobile && window.innerWidth < 768)) {
+      this.app.workspace.leftSplit?.collapse?.();
+      this.app.workspace.rightSplit?.collapse?.();
+    }
+  }
   /** open a note from the panel / Home; on a phone, close the sidebar drawer so the note is visible */
   openFromPanel(file, evt) {
     if (file?.path) this._openedFromPanel = { path: file.path, at: Date.now() };
-    const p = this.app.workspace.getLeaf(evt ? Keymap.isModEvent(evt) : false).openFile(file);
-    if (Platform.isPhone) this.app.workspace.leftSplit?.collapse?.();
+    const p = this.getMainLeaf(evt ? Keymap.isModEvent(evt) : false).openFile(file);
+    this.collapseMobileDrawer();
     return p;
   }
 
@@ -2749,10 +2789,15 @@ class TypefoldPlugin extends Plugin {
     else await leaf.openFile(task.file);
   }
   async openTasks(scope = "all") {
-    const existing = this.app.workspace.getLeavesOfType(TASKS_VIEW)[0];
-    const leaf = existing || this.app.workspace.getLeaf(false);
+    const ws = this.app.workspace;
+    const all = ws.getLeavesOfType(TASKS_VIEW);
+    for (const l of all) { if (l.getRoot?.() !== ws.rootSplit) { try { l.detach(); } catch (e) {} } }
+    const existing = all.find((l) => l.getRoot?.() === ws.rootSplit);
+    const leaf = existing || this.getMainLeaf(false);
     await leaf.setViewState({ type: TASKS_VIEW, active: true, state: { scope } });
-    this.app.workspace.revealLeaf(leaf);
+    ws.setActiveLeaf(leaf, { focus: true });
+    ws.revealLeaf(leaf);
+    this.collapseMobileDrawer();
   }
   refreshTasks() {
     for (const leaf of this.app.workspace.getLeavesOfType(TASKS_VIEW)) leaf.view?.render?.();
@@ -2996,13 +3041,15 @@ class TypefoldPlugin extends Plugin {
       const note = this.app.vault.getAbstractFileByPath(this.typeNotePath(key));
       if (note && this.app.vault.getAbstractFileByPath(this.basePath(key, null))) {
         // open right away; bring the page's filter in line with the type's folders afterwards
-        await this.app.workspace.getLeaf(newTab).openFile(note);
+        await this.getMainLeaf(newTab).openFile(note);
+        this.collapseMobileDrawer();
         this.baseFileFor(key).catch((e) => console.warn("[typefold] base sync", e));
         return;
       }
       await this.baseFileFor(key);
       const file = await this.typeNoteFor(key);
-      await this.app.workspace.getLeaf(newTab).openFile(file);
+      await this.getMainLeaf(newTab).openFile(file);
+      this.collapseMobileDrawer();
     } catch (e) { console.error("[typefold] could not open base", e); }
   }
 
@@ -3071,7 +3118,8 @@ class TypefoldPlugin extends Plugin {
         for (const [k, v] of extraFm) if (!(k in fm)) fm[k] = typeof v === "string" ? v.replace(/\{\{\s*date\s*\}\}/gi, moment().format("YYYY-MM-DD")) : v;
       });
     }
-    await this.app.workspace.getLeaf(false).openFile(file, { eState: { rename: "all" } });
+    await this.getMainLeaf(false).openFile(file, { eState: { rename: "all" } });
+    this.collapseMobileDrawer();
     return file;
   }
 
@@ -3154,7 +3202,8 @@ class TypefoldPlugin extends Plugin {
     if (path !== "/" && !this.app.vault.getAbstractFileByPath(path)) await this.ensureFolder(path);
     const folder = this.app.vault.getAbstractFileByPath(path);
     const file = await this.app.fileManager.createNewMarkdownFile(folder instanceof TFolder ? folder : this.app.vault.getRoot(), "Untitled");
-    await this.app.workspace.getLeaf(false).openFile(file, { eState: { rename: "all" } });
+    await this.getMainLeaf(false).openFile(file, { eState: { rename: "all" } });
+    this.collapseMobileDrawer();
     return file;
   }
   /** a new folder inside this one, named "Untitled" (then rename it) */
@@ -3378,44 +3427,70 @@ class TypefoldPlugin extends Plugin {
     return f && f.extension ? f : null;
   }
   homeLeaf() {
+    const ws = this.app.workspace;
     const f = this.homeFile();
-    if (!f) return this.app.workspace.getLeavesOfType(HOME_VIEW)[0] || null;
+    if (!f) return ws.getLeavesOfType(HOME_VIEW).find((l) => l.getRoot?.() === ws.rootSplit) || null;
     let found = null;
-    this.app.workspace.iterateRootLeaves((l) => { if (!found && l.view?.file?.path === f.path) found = l; });
+    ws.iterateRootLeaves((l) => { if (!found && l.view?.file?.path === f.path) found = l; });
     return found;
   }
   async openHome(newTab = false) {
+    const ws = this.app.workspace;
+    // never leave or reuse a Home view trapped inside a sidebar split
+    for (const l of ws.getLeavesOfType(HOME_VIEW)) {
+      if (l.getRoot?.() !== ws.rootSplit) { try { l.detach(); } catch (e) {} }
+    }
     const f = this.homeFile();
     if (f) {
       const there = this.homeLeaf();
-      if (there && !newTab) { this.app.workspace.setActiveLeaf(there, { focus: true }); this.app.workspace.revealLeaf(there); return; }
-      await this.app.workspace.getLeaf(newTab ? "tab" : false).openFile(f);
+      if (there && !newTab) {
+        ws.setActiveLeaf(there, { focus: true });
+        ws.revealLeaf(there);
+        this.collapseMobileDrawer();
+        return;
+      }
+      const leaf = this.getMainLeaf(newTab);
+      await leaf.openFile(f);
+      ws.setActiveLeaf(leaf, { focus: true });
+      ws.revealLeaf(leaf);
+      this.collapseMobileDrawer();
       return;
     }
     if (this.settings.homeMode === "note" && this.settings.homeNote) new Notice(`Home note “${this.settings.homeNote}” wasn't found, so the Typefold Home opened instead.`);
-    const existing = this.app.workspace.getLeavesOfType(HOME_VIEW)[0];
-    if (existing && !newTab) { this.app.workspace.revealLeaf(existing); return; }
-    const leaf = this.app.workspace.getLeaf(newTab ? "tab" : false);
+    const existing = ws.getLeavesOfType(HOME_VIEW).find((l) => l.getRoot?.() === ws.rootSplit);
+    if (existing && !newTab) {
+      ws.setActiveLeaf(existing, { focus: true });
+      ws.revealLeaf(existing);
+      this.collapseMobileDrawer();
+      return;
+    }
+    const leaf = this.getMainLeaf(newTab);
     await leaf.setViewState({ type: HOME_VIEW, active: true });
-    this.app.workspace.revealLeaf(leaf);
+    ws.setActiveLeaf(leaf, { focus: true });
+    ws.revealLeaf(leaf);
+    this.collapseMobileDrawer();
   }
 
   async openTagView(tag, newTab = false) {
     tag = String(tag || "").replace(/^#/, "").trim();
     if (!tag) return;
-    const leaf = this.app.workspace.getLeaf(newTab);
+    const ws = this.app.workspace;
+    const leaf = this.getMainLeaf(newTab);
     await leaf.setViewState({ type: TAG_VIEW, active: true, state: { tag } });
-    this.app.workspace.revealLeaf(leaf);
-    if (Platform.isPhone) this.app.workspace.leftSplit?.collapse?.();
+    ws.setActiveLeaf(leaf, { focus: true });
+    ws.revealLeaf(leaf);
+    this.collapseMobileDrawer();
   }
 
   async openCollectionView(key, newTab = false) {
     key = String(key || "").trim();
     if (!key) return;
-    const leaf = this.app.workspace.getLeaf(newTab);
+    const ws = this.app.workspace;
+    const leaf = this.getMainLeaf(newTab);
     await leaf.setViewState({ type: COLLECTION_VIEW, active: true, state: { key } });
-    this.app.workspace.revealLeaf(leaf);
-    if (Platform.isPhone) this.app.workspace.leftSplit?.collapse?.();
+    ws.setActiveLeaf(leaf, { focus: true });
+    ws.revealLeaf(leaf);
+    this.collapseMobileDrawer();
   }
 
   refreshViews(activeOnly = false) {
@@ -8864,7 +8939,7 @@ class TypefoldView extends ItemView {
           }));
           m.showAtMouseEvent(e);
         } });
-        if (sm.key === "smart:home") r.onclick = () => p.openHome();
+        if (sm.key === "smart:home") r.onclick = (evt) => p.openHome(Keymap.isModEvent(evt));
       }
     }
 
@@ -10096,6 +10171,56 @@ class TypefoldView extends ItemView {
     }
   }
   paneMonth(body, tv, tasks) {
+    const sel = this.taskCursor || moment().startOf("day");
+    const first = sel.clone().startOf("month");
+    const nav = body.createDiv("ot-pane-nav");
+    const prev = nav.createDiv("clickable-icon"); setIcon(prev, "chevron-left");
+    nav.createDiv({ cls: "ot-pane-nav-label", text: first.format("MMMM YYYY") });
+    const next = nav.createDiv("clickable-icon"); setIcon(next, "chevron-right");
+    const go = (n) => { this.taskCursor = first.clone().add(n, "month"); this.render(); };
+    prev.onclick = () => go(-1); next.onclick = () => go(1);
+    if (!sel.isSame(moment(), "day")) {
+      const t = nav.createDiv({ cls: "ot-pane-today-btn", text: "Today" });
+      t.onclick = () => { this.taskCursor = null; this.render(); };
+    }
+    const days = tv.byDay(tasks);
+    const start = tv.weekStart(first);
+    const weeks = Math.ceil((first.diff(start, "days") + first.daysInMonth()) / 7);
+    const cal = body.createDiv("ot-mini-cal");
+    for (let i = 0; i < 7; i++) cal.createDiv({ cls: "ot-mini-dow", text: start.clone().add(i, "day").format("dd").slice(0, 2) });
+    const todayKey = moment().format("YYYY-MM-DD"), selKey = sel.format("YYYY-MM-DD");
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = start.clone().add(i, "day"), key = d.format("YYYY-MM-DD");
+      const c = cal.createDiv("ot-mini-day");
+      if (!d.isSame(first, "month")) c.addClass("is-other");
+      if (key === todayKey) c.addClass("is-today");
+      if (key === selKey) c.addClass("is-selected");
+      if (this.app.vault.getAbstractFileByPath(this.plugin.dailyPath(d))) c.addClass("has-note");
+      c.createDiv({ cls: "ot-mini-num", text: String(d.date()) });
+      const list = days.get(key) || [];
+      const open = list.filter((t) => !t.done).length;
+      const dots = c.createDiv("ot-mini-dots");
+      for (let k = 0; k < Math.min(list.length, 3); k++) dots.createSpan({ cls: "ot-mini-dot" + (k >= open ? " is-done" : "") + (key < todayKey && k < open ? " is-late" : "") });
+      if (list.length) c.setAttr("aria-label", `${list.length} task${list.length > 1 ? "s" : ""}`);
+      // the first click redraws the calendar, so a second click on the same day within 450 ms counts as a double-click
+      c.onclick = () => {
+        const last = this._dayClick;
+        this._dayClick = { key, t: Date.now() };
+        if (last && last.key === key && Date.now() - last.t < 450) tv.addState().open = "p-sel";
+        this.taskCursor = d.clone();
+        this.render();
+      };
+    }
+    const list = days.get(selKey) || [];
+    this.dailyChip(body.createDiv("ot-pane-sel-note"), sel);
+    tv.group(body, "p-sel", selKey === todayKey ? "Today" : sel.format("dddd, MMM D"), list, { hideDate: true, always: true, addDate: selKey });
+  }
+  taskViewMenu(evt, v) {
+    const p = this.plugin, views = this.taskPanelViews();
+    const m = new Menu();
+    for (const [val, t, ic] of [["due", "By due date", "calendar"], ["scheduled", "By scheduled date", "calendar-clock"], ["any", "Due, else scheduled", "calendar-range"]])
+      m.addItem((i) => i.setTitle(t).setIcon(ic).setChecked((v.dateField || "any") === val).onClick(async () => { v.dateField = val; await p.saveSettings(false); this.render(); }));
+    m.addSeparator();
     m.addItem((i) => i.setTitle("Edit view…").setIcon("pencil").onClick(() =>
       new TaskViewModal(p, v, async (saved) => { Object.assign(v, saved); await p.saveSettings(false); this.render(); }).open()));
     m.addItem((i) => i.setTitle("Duplicate").setIcon("copy").onClick(async () => {
