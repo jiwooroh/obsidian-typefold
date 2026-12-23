@@ -72,11 +72,12 @@ One dialog for creating and editing a type, in three tabs:
 ### Notes
 - A Notion-like top: a banner as wide as the text (or a cover across the whole note with the icon on its edge), then the title, type chips, a properties chip, and buttons to set an icon, a banner and the note's style.
 - **Types from the title bar**: the type chip opens a picker — tick one or more object types for the note.
-- **Note style**: set a note's width and font from the bar or the ⋯ menu. Font options are fonts you pick from those installed; width options take any CSS length (px, em, %, ch…).
+- **Note style**: set a note's width and font from the bar or the ⋯ menu. Font options are fonts you pick from those installed, and titles, headings, quotes, callouts, code, tables, lists and properties can each have their own; width options take any CSS length (px, em, %, ch…).
 - **Folder contents** under folder notes and type pages, as a List, a Gallery with previews or a Board, grouped by any property.
 - **Properties under the title**: the properties chip opens an editable box, written in Markdown (line breaks kept). List values show as chips you can colour (shared with Pretty Properties when installed). Right-click a property to rename it, change its type, choose when it shows (always, when filled, never), move or remove it; drag to reorder. Prefer Obsidian's own Properties? *Settings → Notes → Properties view*.
+- **Note icon** above the title, next to it, or hidden inside the note.
 - **Breadcrumb**: the folders a note sits in, in a slim header bar that shows when you point at it, or above the title.
-- Banners can **Fill**, **Fit** or be dragged to a new position, or borrow the banner of a folder above the note or of its object type. Right-click a banner to make it **full width** or **inside the text** for that page alone; full-width banners run up under the header bar.
+- Banners can **Fill** or **Fit**, be cropped (**Reposition & crop**: drag, and zoom from 25% to 400%) and have their own background colour, or borrow the banner of a folder above the note or of its object type. Right-click a banner to make it **full width** or **inside the text** for that page alone; full-width banners run up under the header bar. Set a **default banner folder** and the banner picker shows it first.
 - **On any note**: turn on *Show on all notes* to give regular notes a banner, icon and title bar too, and choose what shows in Live Preview, Reading view and Source mode.
 - **PDF export** keeps the banner, icon and, if you like, types, properties and tags.
 - **Links under the title**: a chip opens the notes that link here and the notes this one links to.
@@ -89,7 +90,7 @@ One dialog for creating and editing a type, in three tabs:
 ![Note header](docs/note.png)
 
 ### Home dashboard and new-tab search
-- **Home**: a greeting that changes with the time, the day and the weather, your types as cards (pick which ones), pinned notes and recently edited notes — with its own banner and font. Or make Home open **any note you choose**.
+- **Home**: a greeting that changes with the time, the day and the weather, your types as cards (pick which ones), pinned notes and recently edited notes — with its own banner (dimmed a little in dark mode if it has no dark copy) and font. Or make Home open **any note you choose**.
 - **Home as a note**: put an empty ` ```typefold-home ``` ` code block in any note and the same dashboard appears there.
 - **New tab (⌘T)**: a search panel — recent notes grouped by date, fuzzy search, filter by type, preview on the right. `↵` open · `⌘↵` new tab · `⌘L` copy link.
 

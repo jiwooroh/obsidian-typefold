@@ -45,7 +45,7 @@ if (versions[manifest.version] && versions[manifest.version] !== manifest.minApp
 // 4. main.js parses, and developer-only defaults are off.
 const main = read("main.js");
 try { new vm.Script(main, { filename: "main.js" }); } catch (e) { fail(`main.js doesn't parse: ${e.message}`); }
-if (!/devAutoReload:\s*false/.test(main)) fail("main.js: devAutoReload must default to false.");
+if (/devAutoReload:\s*true/.test(main)) fail("main.js: devAutoReload must not be on.");
 
 // 5. Every image the README shows is in the repo.
 for (const m of read("README.md").matchAll(/(?:!\[[^\]]*\]\(|src=")((?:docs|demo-vault)\/[^)"\s]+)/g)) {

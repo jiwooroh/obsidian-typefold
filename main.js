@@ -1,6 +1,6 @@
 /* Typefold — folders as object types: navigator, type pages, Home, new-tab search, view tabs for Bases (plain JS) */
 const {
-  Plugin, ItemView, PluginSettingTab, Setting, Modal, SuggestModal, Notice, MarkdownRenderChild, MarkdownRenderer, AbstractInputSuggest, TFolder, Menu, MarkdownView, Platform,
+  Plugin, ItemView, PluginSettingTab, Setting, Modal, SuggestModal, Notice, MarkdownRenderChild, MarkdownRenderer, AbstractInputSuggest, TFile, TFolder, Menu, MarkdownView, Platform,
   Keymap, setIcon: obsidianSetIcon, getIconIds, prepareFuzzySearch, debounce, normalizePath, moment, editorInfoField, getAllTags, requestUrl,
 } = require("obsidian");
 const { ViewPlugin, Decoration, WidgetType } = require("@codemirror/view");
@@ -22,12 +22,16 @@ function formatImageIcon(raw, scale = 1, x = 0, y = 0) {
   return scale === 1 && x === 0 && y === 0 ? `img:${raw}` : `img@${scale},${x},${y}:${raw}`;
 }
 function isImageIcon(id) { return !!parseImageIcon(id); }
+const IMG_SRC_CACHE = new Map();
 function resolveImageIconSrc(id) {
   const p = parseImageIcon(id);
   if (!p) return "";
   if (/^(https?:|data:image\/)/i.test(p.raw)) return p.raw;
+  if (IMG_SRC_CACHE.has(p.raw)) return IMG_SRC_CACHE.get(p.raw);
   const f = VAULT_APP?.vault?.getAbstractFileByPath?.(normalizePath(p.raw));
-  return f && f.extension ? VAULT_APP.vault.getResourcePath(f) : "";
+  const res = f && f.extension ? VAULT_APP.vault.getResourcePath(f) : "";
+  if (res) IMG_SRC_CACHE.set(p.raw, res);
+  return res;
 }
 function applyImgIconTransform(img, parsed) {
   if (!img || !parsed) return;
@@ -313,7 +317,6 @@ const DEFAULT_SETTINGS = {
   linkIcons: true,
   themeTweaks: true,
   autoFolderNotes: true,
-  devAutoReload: false,
   autoReveal: true,
   viewTabs: true,
   iconize: "sync", // "sync" = show Iconize icons and write icon changes back; "ignore"
@@ -326,7 +329,7 @@ const DEFAULT_SETTINGS = {
   taskPanelViews: null, // sidebar Tasks views; null = DEFAULT_TASK_VIEWS
   taskPanelView: "today",
   // on/off switches (true = shown)
-  showNoteChips: true, showPageIcons: true, showStatusBar: true, showRibbon: true, showNavFooter: true,
+  showNoteChips: true, showPageIcons: true, pageIconPosition: "", showStatusBar: true, showRibbon: true, showNavFooter: true,
   showNavTop: true, homeGreeting: true, homeTypes: true, homePinned: true, homeRecent: true,
   newNoteLocation: "current", // sidebar New button: "current" (active folder) | "root" (vault root / Inbox) | "custom" (specific folder)
   newNoteFolder: "", // folder path when newNoteLocation === "custom"
@@ -360,6 +363,7 @@ const DEFAULT_SETTINGS = {
   showBreadcrumb: true, // the note's folder path
   breadcrumbPlace: "header", // "header": in a slim header bar, shown on hover · "title": above the title
   bannerWidth: "inset", // "inset" (default): a rounded banner inside the text width; "full": a cover across the whole pane (Notion-style)
+  bannerFolder: "", // default folder prioritized in banner picker ("" = all vault images)
   propertiesView: "typefold", // "typefold": the properties chip opens Typefold's editable box; "obsidian": Obsidian's own properties // "all" | "picked" (only notes turned on from their ⋯ menu) | "off"
   enableNoteStyle: true, // Width & Font cssclasses picker in the note bar + ⋯ menu (and hides cssclasses from the property box)
   noteWidthOptions: [ // width: CSS length (px, em, rem, %, ch…); empty width + empty cls = the default width
@@ -368,7 +372,9 @@ const DEFAULT_SETTINGS = {
     { label: "Max", cls: "max", width: "100%" },
   ],
   homeBanner: "", // Home's banner: a vault image path or an image URL ("" = none)
+  homeBannerDim: true, // dim Home banner in dark mode when it has no light/dark twin image
   homeFont: "", // Home's font family ("" = your default font)
+  elementFonts: {}, // per-element fonts for default notes: { title, headings, quote, callout, code, table, list, props } -> "@OptionLabel" or font family
   noteFontOptions: [ // font: the font family to use (Typefold styles the class); empty font + empty cls = the default font
     { label: "Sans", cls: "", font: "" },
     { label: "Serif", cls: "serif-note", font: "Georgia" },
@@ -414,20 +420,62 @@ function paintIcon(el, icon, color) {
   setIcon(el, icon);
   return el;
 }
+const _DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const _MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const _MONTHS_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+let _dayBounds = null;
+function _getDayBounds() {
+  const now = Date.now();
+  if (_dayBounds && now < _dayBounds.nextMidnight) return _dayBounds;
+  const d = new Date(now);
+  const todayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  _dayBounds = {
+    year: d.getFullYear(),
+    todayStart,
+    nextMidnight: todayStart + 86400000,
+    yesterdayStart: todayStart - 86400000,
+    weekStart: todayStart - 6 * 86400000,
+    monthStart: todayStart - 29 * 86400000,
+  };
+  return _dayBounds;
+}
 function relTime(ts) {
-  const d = moment(ts), now = moment();
-  if (d.isSame(now, "day")) return d.format("HH:mm");
-  if (d.isSame(now.clone().subtract(1, "day"), "day")) return "Yesterday";
-  if (now.diff(d, "days") < 7) return d.format("dddd");
-  return d.format(d.isSame(now, "year") ? "MMM D" : "MMM D, YYYY");
+  const b = _getDayBounds(), d = new Date(ts);
+  if (ts >= b.todayStart && ts < b.nextMidnight) {
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  if (ts >= b.yesterdayStart && ts < b.todayStart) return "Yesterday";
+  if (ts >= b.weekStart && ts < b.todayStart) return _DAYS[d.getDay()];
+  const m = _MONTHS_SHORT[d.getMonth()], day = d.getDate();
+  return d.getFullYear() === b.year ? `${m} ${day}` : `${m} ${day}, ${d.getFullYear()}`;
 }
 function groupLabel(ts) {
-  const d = moment(ts), now = moment();
-  if (d.isSame(now, "day")) return "Today";
-  if (d.isSame(now.clone().subtract(1, "day"), "day")) return "Yesterday";
-  if (now.diff(d, "days") < 7) return "Previous 7 days";
-  if (now.diff(d, "days") < 30) return "Previous 30 days";
-  return d.format(d.isSame(now, "year") ? "MMMM" : "MMMM YYYY");
+  const b = _getDayBounds();
+  if (ts >= b.todayStart && ts < b.nextMidnight) return "Today";
+  if (ts >= b.yesterdayStart && ts < b.todayStart) return "Yesterday";
+  if (ts >= b.weekStart && ts < b.todayStart) return "Previous 7 days";
+  if (ts >= b.monthStart && ts < b.todayStart) return "Previous 30 days";
+  const d = new Date(ts), m = _MONTHS_FULL[d.getMonth()];
+  return d.getFullYear() === b.year ? m : `${m} ${d.getFullYear()}`;
+}
+/** pick top-k newest files by mtime in O(N*k) without sorting the whole array */
+function topRecentFiles(files, k) {
+  if (k <= 0 || !files.length) return [];
+  if (files.length <= k) return [...files].sort((a, b) => b.stat.mtime - a.stat.mtime);
+  const top = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i], mt = f.stat.mtime;
+    if (top.length < k) {
+      top.push(f);
+      let j = top.length - 1;
+      while (j > 0 && top[j - 1].stat.mtime < mt) { top[j] = top[j - 1]; top[j - 1] = f; j--; }
+    } else if (mt > top[k - 1].stat.mtime) {
+      let j = k - 1;
+      while (j > 0 && top[j - 1].stat.mtime < mt) { top[j] = top[j - 1]; j--; }
+      top[j] = f;
+    }
+  }
+  return top;
 }
 
 /* ───────────────────────────── Plugin ───────────────────────────── */
@@ -551,10 +599,11 @@ class TypefoldPlugin extends Plugin {
     this.registerEvent(this.app.vault.on("modify", () => refreshHome()));
     this.registerEvent(this.app.vault.on("rename", (f, old) => { this.renamePinned(old, f.path); this.requestRebuild(); }));
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
-      // draw the opened note's header right away; the debounced pass only touches views that changed
+      // draw the opened note's header right away; only schedule a sweep if no active MarkdownView matched
       const v = this.app.workspace.getActiveViewOfType(MarkdownView);
       if (v && v.file === file) this.decorate(v);
-      this.requestDecorate(); this.refreshViews(true); this.autoReveal(file); this.noteRecent(file);
+      else this.requestDecorate();
+      this.refreshViews(true); this.autoReveal(file); this.noteRecent(file);
     }));
     this.registerEvent(this.app.workspace.on("layout-change", () => this.requestDecorate()));
     // light / dark banners follow the theme
@@ -562,7 +611,7 @@ class TypefoldPlugin extends Plugin {
       const dark = document.body.classList.contains("theme-dark");
       if (dark !== this._wasDark) { this._wasDark = dark; this.rethemeBanners(); }
     }));
-    const resetTwins = (f) => { if (f && IMG_EXT.includes(String(f.extension || "").toLowerCase())) this._twins = null; };
+    const resetTwins = (f) => { if (f && IMG_EXT.includes(String(f.extension || "").toLowerCase())) { this._twins = null; IMG_SRC_CACHE.clear(); } };
     this.registerEvent(this.app.vault.on("create", resetTwins));
     this.registerEvent(this.app.vault.on("delete", resetTwins));
     this.registerEvent(this.app.vault.on("rename", resetTwins));
@@ -575,7 +624,9 @@ class TypefoldPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("layout-change", navShown));
     this.registerEvent(this.app.workspace.on("active-leaf-change", navShown));
     this.app.workspace.onLayoutReady(navShown);
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.requestDecorate()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+      if (leaf?.view instanceof MarkdownView && leaf.view.containerEl.isShown?.() !== false) this.decorate(leaf.view);
+    }));
     // the note's ⋯ menu: turn this note into a folder note
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
       if (source !== "more-options" || !this.canMakeFolderNoteForFile(file)) return;
@@ -682,17 +733,19 @@ class TypefoldPlugin extends Plugin {
       if (this.settings.pdfExportHeader !== "off" && ctx?.sourcePath) {
         const pr = el.closest?.(".print") || ctx?.containerEl?.closest?.(".print");
         if (pr) this.decoratePrint(pr, ctx.sourcePath);
-        else if (document.querySelector(".print")) {
-          queueMicrotask(() => {
-            const pr2 = el.closest?.(".print") || ctx?.containerEl?.closest?.(".print");
-            if (pr2) this.decoratePrint(pr2, ctx.sourcePath);
-          });
+        else {
+          const bodyPrint = document.body.querySelector(":scope > .print");
+          if (bodyPrint) {
+            queueMicrotask(() => {
+              const pr2 = el.closest?.(".print") || ctx?.containerEl?.closest?.(".print") || (bodyPrint.isConnected ? bodyPrint : null);
+              if (pr2) this.decoratePrint(pr2, ctx.sourcePath);
+            });
+          }
         }
       }
     });
 
     this.applyBodyClasses();
-    if (this.settings.devAutoReload) this.watchOwnFiles();
     this.app.workspace.onLayoutReady(() => {
       this.registerEvent(this.app.vault.on("create", (f) => { if (f instanceof TFolder) this.onFolderCreated(f); }));
       this.setupViewTabs();
@@ -738,24 +791,8 @@ class TypefoldPlugin extends Plugin {
     });
   }
 
-  /** reload this plugin automatically when its main.js or styles.css changes on disk */
-  watchOwnFiles() {
-    const files = ["main.js", "styles.css"].map((f) => `${this.manifest.dir}/${f}`);
-    const stamp = async () => (await Promise.all(files.map((f) => this.app.vault.adapter.stat(f)))).map((s) => s?.mtime || 0).join(",");
-    stamp().then((initial) => {
-      this.registerInterval(window.setInterval(async () => {
-        const plugins = this.app.plugins, id = this.manifest.id;
-        if (plugins.plugins[id] !== this || !this._loaded) return; // a replaced copy must not keep reloading the live one
-        if ((await stamp()) === initial) return;
-        if (this._reloading) return;
-        this._reloading = true;
-        await plugins.disablePlugin(id);
-        await plugins.enablePlugin(id);
-      }, 2500));
-    });
-  }
-
   onunload() {
+    if (this._saveDefPending) { this._saveDefPending = false; this.saveData(this.settings); }
     document.getElementById("ot-note-fonts")?.remove();
     document.getElementById("ot-note-widths")?.remove();
     this.closeTypePopover?.();
@@ -769,10 +806,25 @@ class TypefoldPlugin extends Plugin {
     document.querySelectorAll(".ot-crumbs-in-header").forEach((el) => el.removeClass("ot-crumbs-in-header"));
     for (const m of [...OPEN_MODALS]) { try { m.close(); } catch (e) {} }
     OPEN_MODALS.clear();
-    document.body.removeClass("ot-theme", "ot-hide-props", "ot-replace-explorer", "ot-nav-shown", "ot-pdf-off", "ot-pdf-banner", "ot-pdf-all");
+    document.body.removeClass(
+      "ot-theme", "ot-hide-props", "ot-replace-explorer", "ot-nav-shown",
+      "ot-no-chips", "ot-no-page-icons", "ot-no-ribbon", "ot-no-navfoot", "ot-no-navtop",
+      "ot-hide-iz-typepages", "ot-tab-aliases", "ot-crumbs-header",
+      "ot-pdf-off", "ot-pdf-banner", "ot-pdf-all",
+      "ot-home-no-greeting", "ot-home-no-types", "ot-home-no-pinned", "ot-home-no-recent",
+      "ot-no-home-banner-dim"
+    );
     if (this.settings) { this.settings.replaceExplorer = false; this.applyExplorerMode(); }
     document.querySelectorAll(".ot-note-header, .ot-related").forEach((el) => el.remove());
-    document.querySelectorAll(".ot-object-note").forEach((el) => el.removeClass("ot-object-note"));
+    document.querySelectorAll(".workspace-leaf-content").forEach((el) => {
+      el.removeClass(
+        "ot-object-note", "ot-folder-note", "ot-type-page",
+        "ot-cover-full", "ot-cover-inset", "ot-cover-top", "ot-has-banner",
+        "ot-show-props", "ot-tf-props", "ot-hide-iz-icon", "ot-iz-colored",
+        "ot-icon-inline", "ot-scrolled"
+      );
+      el.style.removeProperty("--ot-title-icon-color");
+    });
   }
 
   async onExternalSettingsChange() {
@@ -818,16 +870,25 @@ class TypefoldPlugin extends Plugin {
     this.saveData(st);
   }
 
-  /** folders a type is defined by */
-  typeFolders(key) { return (this.settings.types[key]?.folders || []).map((f) => normalizePath(f)); }
+  /** folders a type is defined by (cached) */
+  typeFolders(key) {
+    const m = (this._typeFoldersCache ||= new Map());
+    if (m.has(key)) return m.get(key);
+    const res = (this.settings.types[key]?.folders || []).map((f) => normalizePath(f));
+    m.set(key, res);
+    return res;
+  }
 
   saveSettingsDeferred() {
-    (this._saveDef ||= debounce(() => this.saveData(this.settings), 1500, true))();
+    this._saveDefPending = true;
+    (this._saveDef ||= debounce(() => { this._saveDefPending = false; this.saveData(this.settings); }, 8000, true))();
   }
   async saveSettings(rebuild = true) {
     this.bumpDeco();
     this._folderStyles = null;
     this._nearestFolderIcon = null;
+    this._typeFoldersCache = null;
+    this._typeRootCache = null;
     await this.saveData(this.settings);
     this.applyBodyClasses();
     if (rebuild) this.rebuild();
@@ -1141,12 +1202,17 @@ class TypefoldPlugin extends Plugin {
     await this.syncNoteColorToPP(file, icon && color && color !== NO_COLOR ? color : null);
     this.afterIconChange(file);
   }
+  pageIconPos() {
+    const v = this.settings.pageIconPosition;
+    if (v === "above" || v === "inline" || v === "none") return v;
+    return this.settings.showPageIcons === false ? "none" : "above";
+  }
   afterIconChange(file) {
     this.bumpDeco();
+    SVG_CACHE.clear();
     this._linkInfo = new Map();
     this._folderStyles = null;
     this._nearestFolderIcon = null;
-    this.app.workspace.trigger("file-open", file); // Iconize redraws its title icon on file-open
     this.refreshViews();
     this.decorateAll();
     this.app.workspace.updateOptions(); // refresh CM link icons
@@ -1230,6 +1296,7 @@ class TypefoldPlugin extends Plugin {
         pl.data[path] = realColor ? { iconName: name, iconColor: realColor } : name;
       }
       await pl.saveIconFolderData();
+      SVG_CACHE.clear();
     } catch (e) { console.warn("[typefold] Iconize write failed", e); }
   }
 
@@ -1409,10 +1476,11 @@ class TypefoldPlugin extends Plugin {
     this.applyExplorerMode();
     this.applyNoteFonts();
     this.applyNoteWidths();
-    document.body.toggleClass("ot-theme", this.settings.themeTweaks);
-    document.body.toggleClass("ot-hide-props", !this.propsVisible);
+    const setBodyCls = (cls, on) => { const b = !!on; if (document.body.classList.contains(cls) !== b) document.body.classList.toggle(cls, b); };
+    setBodyCls("ot-theme", this.settings.themeTweaks);
+    setBodyCls("ot-hide-props", !this.propsVisible);
     const s = this.settings;
-    for (const [cls, on] of [["ot-no-chips", !s.showNoteChips], ["ot-no-page-icons", !s.showPageIcons],
+    for (const [cls, on] of [["ot-no-chips", !s.showNoteChips], ["ot-no-page-icons", this.pageIconPos() === "none"],
       ["ot-no-ribbon", !s.showRibbon], ["ot-no-navfoot", !s.showNavFooter], ["ot-no-navtop", !s.showNavTop],
       ["ot-hide-iz-typepages", !!s.hideIconizeOnTypePages],
       ["ot-tab-aliases", this.tabAliasMode() !== "off"],
@@ -1420,8 +1488,9 @@ class TypefoldPlugin extends Plugin {
       ["ot-pdf-off", s.pdfExportHeader === "off"],
       ["ot-pdf-banner", s.pdfExportHeader === "banner"],
       ["ot-pdf-all", !s.pdfExportHeader || s.pdfExportHeader === "all"],
-      ["ot-home-no-greeting", !s.homeGreeting], ["ot-home-no-types", !s.homeTypes], ["ot-home-no-pinned", !s.homePinned], ["ot-home-no-recent", !s.homeRecent]])
-      document.body.toggleClass(cls, !!on);
+      ["ot-home-no-greeting", !s.homeGreeting], ["ot-home-no-types", !s.homeTypes], ["ot-home-no-pinned", !s.homePinned], ["ot-home-no-recent", !s.homeRecent],
+      ["ot-no-home-banner-dim", s.homeBannerDim === false]])
+      setBodyCls(cls, on);
   }
 
   toggleProps() {
@@ -1551,22 +1620,32 @@ class TypefoldPlugin extends Plugin {
     if (sig !== this._typeSig) { this._typeSig = sig; this.app.workspace.updateOptions(); } // refresh CM link icons
   }
 
+  /** Fast fingerprint of a file's resolved outgoing links so plain text edits don't rebuild the vault reverse-link graph */
+  noteLinksFp(path) {
+    const dests = this.app.metadataCache.resolvedLinks?.[path];
+    if (!dests) return "";
+    const keys = Object.keys(dests);
+    if (!keys.length) return "";
+    keys.sort();
+    return keys.join("\u001f");
+  }
+
   /** Incremental refresh when metadataCache changes: avoids full vault rebuild & DOM teardown on plain body edits */
   softRefresh() {
     const dirty = this._dirtyFiles ? [...this._dirtyFiles] : [];
     this._dirtyFiles?.clear();
     if (!dirty.length || !this.index || !this.fileTypes) {
       this.bumpDeco();
-      this._tagIndex = null; this.backlinkCache = null; this._revLinks = null; this._linkInfo = new Map(); this._nearestFolderIcon = null;
+      this._tagIndex = null; this.backlinkCache = null; this._revLinks = null; this._linkInfo = new Map(); this._destIconCache = new Map(); this._nearestFolderIcon = null;
       return this.rebuild();
     }
-    this.backlinkCache = null;
-    this._revLinks = null;
     const rules = this.compileTypeRules();
     const metaFp = (this._metaFp ||= new Map());
     const tagsFp = (this._tagsFp ||= new Map());
+    const linksFp = (this._linksFp ||= new Map());
     let typesChanged = false;
     let tagsChanged = false;
+    let linksChanged = false;
     const metaDirtyPaths = new Set();
 
     for (const file of dirty) {
@@ -1586,32 +1665,48 @@ class TypefoldPlugin extends Plugin {
         metaFp.set(file.path, nmf);
         metaDirtyPaths.add(file.path);
       }
+      const nlf = this.noteLinksFp(file.path);
+      if (!linksFp.has(file.path) || linksFp.get(file.path) !== nlf) {
+        linksChanged = true; // also on a note's first edit, when there is nothing to compare with yet
+        linksFp.set(file.path, nlf);
+      }
     }
 
     if (typesChanged) return this.rebuild();
 
+    if (linksChanged) {
+      this.backlinkCache = null;
+      this._revLinks = null;
+    }
     if (tagsChanged) {
       this._tagIndex = null;
+      this._filesCache?.clear();
       for (const leaf of this.app.workspace.getLeavesOfType(TAG_VIEW)) {
         if (leaf.view?.containerEl?.isShown?.() === false) { if (leaf.view) leaf.view._stale = true; }
         else leaf.view?.render?.();
       }
     }
-    if (metaDirtyPaths.size) {
-      this._propValCache = null;
-      this._linkInfo = new Map();
+    if (metaDirtyPaths.size || linksChanged) {
+      if (metaDirtyPaths.size) {
+        this._propValCache = null;
+        this._linkInfo = new Map();
+        this._destIconCache = new Map();
+      }
       this.app.workspace.getLeavesOfType("markdown").forEach((leaf) => {
-        if (leaf.view instanceof MarkdownView && leaf.view.file && metaDirtyPaths.has(leaf.view.file.path)
-          && leaf.view.containerEl.isShown?.() !== false) {
-          this.decorate(leaf.view);
+        if (leaf.view instanceof MarkdownView && leaf.view.file && leaf.view.containerEl.isShown?.() !== false) {
+          if (metaDirtyPaths.has(leaf.view.file.path) || linksChanged) {
+            if (linksChanged) leaf.view._otSig = null;
+            this.decorate(leaf.view);
+          }
         }
       });
     }
-    if (tagsChanged || !this.settings.listClosed) {
+    if (tagsChanged || metaDirtyPaths.size) {
       for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
         if (!(leaf.view instanceof TypefoldView)) continue;
         const needNav = tagsChanged && (this.settings.expanded?.["file:tags"] || leaf.view.selected === "file:tags" || leaf.view.selected?.startsWith("tag:"));
-        if (needNav || !this.settings.listClosed) leaf.view.render();
+        if (needNav) leaf.view.render();
+        else if (!this.settings.listClosed) leaf.view.renderListOnly();
       }
     }
   }
@@ -1643,8 +1738,8 @@ class TypefoldPlugin extends Plugin {
     });
   }
   applyNoteWidths() {
-    document.getElementById("ot-note-widths")?.remove();
-    if (this.settings.enableNoteStyle === false) return;
+    const existing = document.getElementById("ot-note-widths");
+    if (this.settings.enableNoteStyle === false) { existing?.remove(); return; }
     const css = [];
     for (const o of this.noteWidthOpts()) {
       const cls = this.widthOptClass(o);
@@ -1656,8 +1751,10 @@ class TypefoldPlugin extends Plugin {
         `.markdown-source-view.mod-cm6${c} .cm-sizer, .markdown-preview-view${c} .markdown-preview-sizer { max-width: ${w} !important; width: 100% !important; margin-inline: auto !important; }`,
       );
     }
-    if (!css.length) return;
-    document.head.createEl("style", { attr: { id: "ot-note-widths" }, text: css.join("\n") });
+    const text = css.join("\n");
+    if (!text) { existing?.remove(); return; }
+    if (existing) { if (existing.textContent !== text) existing.textContent = text; return; }
+    document.head.createEl("style", { attr: { id: "ot-note-widths" }, text });
   }
   noteFontOpts() {
     const list = this.settings.noteFontOptions;
@@ -1670,11 +1767,41 @@ class TypefoldPlugin extends Plugin {
     return String(font || "").split(",").map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean)
       .map((x) => generic.has(x.toLowerCase()) ? x : `"${x.replace(/"/g, "")}"`).join(", ");
   }
-  /** a font option's cssclass: the one it was given, or one made from its font */
+  static elementFontTargets() {
+    return [
+      { key: "title", label: "Title", desc: "Note title" },
+      { key: "headings", label: "Headings", desc: "H1 – H6" },
+      { key: "quote", label: "Quote", desc: "Blockquotes" },
+      { key: "callout", label: "Callout", desc: "Callouts" },
+      { key: "code", label: "Code", desc: "Inline & code blocks" },
+      { key: "table", label: "Table", desc: "Tables" },
+      { key: "list", label: "List", desc: "Lists" },
+      { key: "props", label: "Properties", desc: "Properties panel" },
+    ];
+  }
+  static hasElementFonts(elMap) {
+    if (!elMap || typeof elMap !== "object") return false;
+    return Object.values(elMap).some((v) => typeof v === "string" && v.trim().length > 0);
+  }
+  /** resolve an element font value ("@Serif" → Serif option's font, or a direct font family string) */
+  resolveElementFont(val) {
+    const raw = String(val || "").trim();
+    if (!raw) return "";
+    if (raw.startsWith("@")) {
+      const ref = raw.slice(1).trim().toLowerCase();
+      const opts = Array.isArray(this.settings.noteFontOptions) && this.settings.noteFontOptions.length
+        ? this.settings.noteFontOptions : DEFAULT_SETTINGS.noteFontOptions;
+      const hit = opts.find((o) => String(o.label || "").trim().toLowerCase() === ref);
+      return hit?.font ? String(hit.font).trim() : "";
+    }
+    return raw;
+  }
+  /** a font option's cssclass: the one it was given, or one made from its font or label (when element overrides exist) */
   fontOptClass(o) {
     if (o.cls) return o.cls;
-    if (!o.font) return "";
-    return "tf-font-" + String(o.font).toLowerCase().replace(/[^a-z0-9가-힣]+/g, "-").replace(/^-|-$/g, "");
+    const seed = o.font || (TypefoldPlugin.hasElementFonts(o.elements) ? o.label : "");
+    if (!seed) return "";
+    return "tf-font-" + String(seed).toLowerCase().replace(/[^a-z0-9가-힣]+/g, "-").replace(/^-|-$/g, "");
   }
   /** Home's banner as an <img> src, or null */
   homeBannerSrc() {
@@ -1705,23 +1832,66 @@ class TypefoldPlugin extends Plugin {
       new TextPromptModal(this, "Font for Home", cur, (v) => this.setHomeLook({ homeFont: String(v || "").trim() })).open()));
     m.showAtMouseEvent(evt);
   }
-  /** CSS for every font option that names a font, so picking it in a note uses that font */
+  /** build fast, inheritance-based CSS rules for per-element font overrides (no universal * selectors) */
+  elementFontCss(scope, elMap) {
+    if (!elMap || typeof elMap !== "object") return [];
+    const out = [];
+    const s = scope ? `body ${scope}` : "body";
+    const sels = {
+      title: (p) => `${p} .inline-title`,
+      headings: (p) => `${p} .markdown-preview-view h1, ${p} .markdown-preview-view h2, ${p} .markdown-preview-view h3, ${p} .markdown-preview-view h4, ${p} .markdown-preview-view h5, ${p} .markdown-preview-view h6, ${p} .cm-header, ${p} .HyperMD-header`,
+      quote: (p) => `${p} .markdown-preview-view blockquote, ${p} .markdown-preview-view blockquote p, ${p} .HyperMD-quote, ${p} .cm-quote`,
+      callout: (p) => `${p} .callout, ${p} .callout-title, ${p} .callout-title-inner, ${p} .callout-content, ${p} .callout-content p`,
+      code: (p) => `${p} .markdown-preview-view code, ${p} .markdown-preview-view pre, ${p} .cm-inline-code, ${p} .HyperMD-codeblock, ${p} .cm-hmd-codeblock`,
+      table: (p) => `${p} .markdown-preview-view table, ${p} .markdown-preview-view th, ${p} .markdown-preview-view td, ${p} .cm-table-widget`,
+      list: (p) => `${p} .markdown-preview-view li, ${p} .HyperMD-list-line`,
+      props: (p) => `${p} .ot-propbox, ${p} .metadata-container`,
+    };
+    for (const [k, makeSel] of Object.entries(sels)) {
+      const fam = this.resolveElementFont(elMap[k]);
+      const stack = TypefoldPlugin.fontStack(fam);
+      if (!stack) continue;
+      if (scope) {
+        const direct = k === "title" ? `body .markdown-preview-view${scope} .inline-title, body .markdown-source-view${scope} .inline-title`
+          : k === "quote" ? `body .markdown-preview-view${scope} blockquote, body .markdown-preview-view${scope} blockquote p, body .markdown-source-view${scope} .HyperMD-quote, body .markdown-source-view${scope} .cm-quote`
+          : k === "headings" ? `body .markdown-preview-view${scope} h1, body .markdown-preview-view${scope} h2, body .markdown-preview-view${scope} h3, body .markdown-preview-view${scope} h4, body .markdown-preview-view${scope} h5, body .markdown-preview-view${scope} h6, body .markdown-source-view${scope} .cm-header, body .markdown-source-view${scope} .HyperMD-header`
+          : "";
+        out.push(`${makeSel(s)}${direct ? ", " + direct : ""} { font-family: ${stack} !important; }`);
+      } else {
+        out.push(`${makeSel(s)} { font-family: ${stack} !important; }`);
+      }
+    }
+    return out;
+  }
+  /** CSS for every font option (fast container inheritance + per-element overrides, diff-guarded) */
   applyNoteFonts() {
-    document.getElementById("ot-note-fonts")?.remove();
-    if (this.settings.enableNoteStyle === false) return;
+    const existing = document.getElementById("ot-note-fonts");
+    if (this.settings.enableNoteStyle === false) { existing?.remove(); return; }
     const css = [];
-    for (const o of this.noteFontOpts()) {
+    const opts = this.noteFontOpts();
+    // 1. Note-wide base fonts per option (uses CSS inheritance instead of expensive :not(pre *) wildcards)
+    for (const o of opts) {
       const cls = this.fontOptClass(o), stack = TypefoldPlugin.fontStack(o.font);
       if (!cls || !stack || !/^[A-Za-z0-9_가-힣-]+$/.test(cls)) continue;
       const c = "." + cls;
-      css.push(`${c} { --font-text: ${stack} !important; }`,
-        `${c} .markdown-preview-view :not(pre):not(pre *):not(code):not(code *), ${c}.markdown-preview-view :not(pre):not(pre *):not(code):not(code *),`
-        + ` ${c} .cm-content :not(.cm-inline-code):not(.HyperMD-codeblock):not(.cm-hmd-codeblock), ${c} .cm-content,`
-        + ` ${c} .inline-title, ${c} h1, ${c} h2, ${c} h3, ${c} h4, ${c} h5, ${c} h6, ${c} .cm-header, ${c} .HyperMD-header,`
-        + ` ${c} .ot-propbox, ${c} .ot-propbox * { font-family: ${stack} !important; }`);
+      css.push(
+        `${c} { --font-text: ${stack} !important; --font-text-override: ${stack} !important; }`,
+        `${c} .markdown-preview-view, ${c}.markdown-preview-view, ${c} .cm-content, ${c}.markdown-source-view .cm-content, ${c} .inline-title, ${c} h1, ${c} h2, ${c} h3, ${c} h4, ${c} h5, ${c} h6, ${c} .cm-header, ${c} .HyperMD-header, ${c} .ot-propbox { font-family: ${stack} !important; }`,
+        `${c} pre, ${c} code, ${c} .cm-inline-code, ${c} .HyperMD-codeblock, ${c} .cm-hmd-codeblock { font-family: var(--font-monospace) !important; }`
+      );
     }
-    if (!css.length) return;
-    document.head.createEl("style", { attr: { id: "ot-note-fonts" }, text: css.join("\n") });
+    // 2. Global default per-element fonts (apply across all notes unless overridden by a note's own option)
+    css.push(...this.elementFontCss("", this.settings.elementFonts));
+    // 3. Per-option element overrides (highest priority on notes with that font option)
+    for (const o of opts) {
+      const cls = this.fontOptClass(o);
+      if (!cls || !/^[A-Za-z0-9_가-힣-]+$/.test(cls) || !TypefoldPlugin.hasElementFonts(o.elements)) continue;
+      css.push(...this.elementFontCss("." + cls, o.elements));
+    }
+    const text = css.join("\n");
+    if (!text) { existing?.remove(); return; }
+    if (existing) { if (existing.textContent !== text) existing.textContent = text; return; }
+    document.head.createEl("style", { attr: { id: "ot-note-fonts" }, text });
   }
   /** installed font families, for the font picker (Local Font Access when allowed, otherwise a check of common fonts) */
   async installedFonts() {
@@ -1800,7 +1970,8 @@ class TypefoldPlugin extends Plugin {
           const active = oc === curFont;
           const btn = fGrid.createDiv("ot-style-font-btn" + (active ? " is-active" : ""));
           const sample = btn.createDiv({ cls: "ot-style-font-sample", text: "Ag" });
-          if (o.font) sample.style.fontFamily = TypefoldPlugin.fontStack(o.font);
+          const sampleFont = o.font || (o.elements ? Object.values(o.elements).map((v) => this.resolveElementFont(v)).find(Boolean) : "");
+          if (sampleFont) sample.style.fontFamily = TypefoldPlugin.fontStack(sampleFont);
           btn.createDiv({ cls: "ot-style-font-label", text: o.label });
           btn.onclick = async () => {
             curFont = oc;
@@ -2012,8 +2183,15 @@ class TypefoldPlugin extends Plugin {
 
   filesFor(key) {
     if (key === "smart:archive") return this.archivedFiles();
-    const out = this._filesFor(key).filter((f) => !this.isArchived(f.path));
-    return key.startsWith("file:") || key.startsWith("tag:") || key === "smart:recent" ? out : out.filter((f) => !this.isFolderNote(f));
+    if (key !== "smart:recent") {
+      const cache = (this._filesCache ||= new Map());
+      if (cache.has(key)) return cache.get(key);
+      const out = this._filesFor(key).filter((f) => !this.isArchived(f.path));
+      const res = key.startsWith("file:") || key.startsWith("tag:") ? out : out.filter((f) => !this.isFolderNote(f));
+      cache.set(key, res);
+      return res;
+    }
+    return this._filesFor(key).filter((f) => !this.isArchived(f.path));
   }
 
   /** tag (without #) → notes, including notes of child tags */
@@ -2051,9 +2229,22 @@ class TypefoldPlugin extends Plugin {
     if (key.startsWith("tag:")) return [...(this.tagIndex().get(key.slice(4)) || [])];
     const fc = FILE_COLLECTIONS.find((c) => c.key === key);
     if (fc) {
-      const c = (this._coll ||= new Map());
-      if (!c.has(key)) c.set(key, this.app.vault.getFiles().filter((f) => fc.ext.includes(f.extension.toLowerCase())));
-      return c.get(key);
+      if (!this._collBuilt) {
+        const c = (this._coll = new Map());
+        const extMap = new Map();
+        for (const col of FILE_COLLECTIONS) {
+          if (!col.ext?.length) continue;
+          const arr = [];
+          c.set(col.key, arr);
+          for (const e of col.ext) extMap.set(e, arr);
+        }
+        for (const f of this.app.vault.getFiles()) {
+          const bucket = extMap.get(f.extension.toLowerCase());
+          if (bucket) bucket.push(f);
+        }
+        this._collBuilt = true;
+      }
+      return this._coll.get(key) || [];
     }
     const fk = this.parseFolderKey(key);
     if (fk) return [...(this.index.get(fk.type)?.files || []).filter((f) => f.path.startsWith(fk.path + "/")), ...this.nonNoteFiles([fk.path])];
@@ -2356,7 +2547,7 @@ class TypefoldPlugin extends Plugin {
   }
 
   /* ── Folder Notes plugin integration ── */
-  clearCaches() { this._fn = new Map(); this._fnSt = null; this._coll = new Map(); this._nonNotes = null; this._linkInfo = new Map(); this._tagIndex = null; this.backlinkCache = null; this._revLinks = null; this._folderStyles = null; this._nearestFolderIcon = null; this._propValCache = null; }
+  clearCaches() { this._fn = new Map(); this._fnByFolder = new Map(); this._fnSt = null; this._coll = new Map(); this._collBuilt = false; this._nonNotes = null; this._linkInfo = new Map(); this._destIconCache = new Map(); this._tagIndex = null; this.backlinkCache = null; this._revLinks = null; this._folderStyles = null; this._nearestFolderIcon = null; this._propValCache = null; this._filesCache = new Map(); this._subfoldersCache = new Map(); this._typeFoldersCache = null; this._typeRootCache = null; this._archSet = null; this._archPrefs = null; }
 
   fnSettings() {
     if (this._fnSt) return this._fnSt;
@@ -2370,19 +2561,23 @@ class TypefoldPlugin extends Plugin {
     };
   }
 
-  /** the folder note file of a folder, or null */
+  /** the folder note file of a folder, or null (cached) */
   folderNoteOf(folderPath) {
     const st = this.fnSettings();
     if (!st.enabled || !folderPath) return null;
+    const cache = (this._fnByFolder ||= new Map());
+    if (cache.has(folderPath)) return cache.get(folderPath);
     const folderName = folderPath.split("/").pop();
     const name = st.name.replace("{{folder_name}}", folderName);
     const dir = st.location === "parentFolder" ? folderPath.split("/").slice(0, -1).join("/") : folderPath;
     const exts = [st.main, ...st.types.filter((t) => t !== st.main)];
+    let found = null;
     for (const ext of exts) {
       const f = this.app.vault.getAbstractFileByPath(normalizePath(`${dir ? dir + "/" : ""}${name}.${ext}`));
-      if (f && f.extension) return f;
+      if (f && f.extension) { found = f; break; }
     }
-    return null;
+    cache.set(folderPath, found);
+    return found;
   }
 
   /** the folder a file is the folder note of, or null */
@@ -2414,19 +2609,27 @@ class TypefoldPlugin extends Plugin {
   folderKey(type, path) { return `fold:${type}::${path}`; }
 
   typeRoot(typeKey) {
+    const cache = (this._typeRootCache ||= new Map());
+    if (cache.has(typeKey)) return cache.get(typeKey);
     const folders = this.typeFolders(typeKey);
-    if (folders.length === 1) return folders[0];
-    if (folders.length > 1) return "";
-    const files = this.index.get(typeKey)?.files || [];
-    if (!files.length) return "";
-    let parts = files[0].parent?.path.split("/") || [];
-    for (const f of files) {
-      const fp = (f.parent?.path || "").split("/");
-      let i = 0;
-      while (i < parts.length && parts[i] === fp[i]) i++;
-      parts = parts.slice(0, i);
+    let res = "";
+    if (folders.length === 1) res = folders[0];
+    else if (folders.length <= 1) {
+      const files = this.index?.get(typeKey)?.files || [];
+      if (files.length) {
+        let parts = files[0].parent?.path.split("/") || [];
+        for (const f of files) {
+          const fp = (f.parent?.path || "").split("/");
+          let i = 0;
+          while (i < parts.length && parts[i] === fp[i]) i++;
+          parts = parts.slice(0, i);
+          if (!parts.length) break;
+        }
+        res = parts.join("/");
+      }
     }
-    return parts.join("/");
+    cache.set(typeKey, res);
+    return res;
   }
 
   /** true if another registered type owns this folder (e.g. a sub-type inside a type's folder) */
@@ -2437,15 +2640,41 @@ class TypefoldPlugin extends Plugin {
     return false;
   }
 
+  /** fast check for collapsed tree nodes: returns true on the first visible child folder */
+  hasSubfolders(typeKey, folder) {
+    const roots = this.typeFolders(typeKey);
+    if (!folder && roots.length > 1) return roots.some((r) => !this.isArchived(r));
+    const tf = folder && this.app.vault.getAbstractFileByPath(folder);
+    if (tf instanceof TFolder) {
+      for (const c of tf.children) {
+        if (c instanceof TFolder && !c.name.startsWith(".") && !this.isArchived(c.path)) return true;
+      }
+    }
+    const prefix = folder ? folder + "/" : "";
+    for (const f of this.index.get(typeKey)?.files || []) {
+      const fp = f.parent?.path || "";
+      if (!fp.startsWith(prefix) || fp === folder) continue;
+      if (this.isFolderNote(f) || this.isArchived(f.path)) continue;
+      const child = prefix + fp.slice(prefix.length).split("/")[0];
+      if (!this.isArchived(child)) return true;
+    }
+    return false;
+  }
+
   /** child folder paths directly under `folder` that contain notes of this type */
   subfolders(typeKey, folder) {
+    const ck = typeKey + "\u0000" + (folder || "");
+    const cache = (this._subfoldersCache ||= new Map());
+    if (cache.has(ck)) return cache.get(ck);
     const out = new Map();
     const roots = this.typeFolders(typeKey);
     if (!folder && roots.length > 1) {
       // a type made of several folders: those folders are its first level
       const files = this.index.get(typeKey)?.files || [];
       for (const r of roots) out.set(r, files.filter((f) => f.path.startsWith(r + "/") && !this.isFolderNote(f)).length);
-      return [...out.entries()].sort((a, b) => a[0].split("/").pop().localeCompare(b[0].split("/").pop(), undefined, { numeric: true }));
+      const res = [...out.entries()].sort((a, b) => a[0].split("/").pop().localeCompare(b[0].split("/").pop(), undefined, { numeric: true }));
+      cache.set(ck, res);
+      return res;
     }
     const prefix = folder ? folder + "/" : "";
     for (const f of this.index.get(typeKey)?.files || []) {
@@ -2463,7 +2692,9 @@ class TypefoldPlugin extends Plugin {
       }
     }
     for (const k of [...out.keys()]) if (this.isArchived(k)) out.delete(k);
-    return [...out.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+    const res = [...out.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+    cache.set(ck, res);
+    return res;
   }
 
   typeOfFile(file) { return file ? this.fileType.get(file.path) : null; }
@@ -2516,12 +2747,21 @@ class TypefoldPlugin extends Plugin {
 
   /* ── archive: hidden from the panel, nothing is moved ── */
   isArchived(path) {
-    return (this.settings.archived || []).some((a) => path === a || path.startsWith(a + "/"));
+    const raw = this.settings.archived;
+    if (!raw || !raw.length) return false;
+    if (!this._archSet) {
+      this._archSet = new Set(raw);
+      this._archPrefs = raw.map((a) => a + "/");
+    }
+    if (this._archSet.has(path)) return true;
+    for (let i = 0; i < this._archPrefs.length; i++) if (path.startsWith(this._archPrefs[i])) return true;
+    return false;
   }
   async setArchived(path, on) {
     const list = new Set(this.settings.archived || []);
     on ? list.add(path) : list.delete(path);
     this.settings.archived = [...list].sort();
+    this._archSet = null; this._archPrefs = null;
     await this.saveSettings();
   }
   archivedFiles() {
@@ -2577,9 +2817,9 @@ class TypefoldPlugin extends Plugin {
     if (this.settings.showRecents && !this.settings.closedSections?.recents) {
       (this._drawRecents ||= debounce(() => {
         if (this.settings.showRecents && !this.settings.closedSections?.recents) {
-          for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.render?.();
+          for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) leaf.view?.updateRecents?.();
         }
-      }, 1500, true))();
+      }, 600, true))();
     }
   }
 
@@ -3583,6 +3823,7 @@ class TypefoldPlugin extends Plugin {
     const mode = view.getMode?.() || "source";
     const vmode = this.viewModeOf(view);
     const modePref = this.noteDisplayForMode(vmode);
+    const iconPos = this.pageIconPos();
     const wantAny = modePref !== "off";
     const wantBanner = this.settings.showBanner && (modePref === "all" || modePref === "banner");
     const wantHeader = (modePref === "all" || modePref === "header");
@@ -3591,7 +3832,7 @@ class TypefoldPlugin extends Plugin {
     // _otRun: a reloaded plugin redraws everything once, even notes the old instance drew
     this._otRun = this._otRun || Math.random().toString(36).slice(2);
     const sig = file
-      ? `${file.path}|${this.noteHeaderFp(file)}|${vmode}|${modePref}|${this.settings.decorateAllNotes ? 1 : 0}|${this.settings.showBanner ? 1 : 0}|${this._decoVer || 0}|${this._otRun}`
+      ? `${file.path}|${this.noteHeaderFp(file)}|${vmode}|${modePref}|${iconPos}|${this.settings.decorateAllNotes ? 1 : 0}|${this.settings.showBanner ? 1 : 0}|${this._decoVer || 0}|${this._otRun}`
       : "";
     if (file && view._otSig === sig) {
       if (!view._otObj) return;
@@ -3599,6 +3840,10 @@ class TypefoldPlugin extends Plugin {
       const hasBanner = !wantBanner || !view._otHadBanner || !!modeRoot.querySelector(".ot-note-top");
       if (hasChips && hasBanner) return;
     }
+    // remove any stray orphaned Iconize title icons outside the title wrapper (prevents duplicate icons below properties)
+    modeRoot.querySelectorAll(".iconize-title-icon").forEach((el) => {
+      if (!el.closest(".iconize-inline-title-wrapper")) el.remove();
+    });
     if (view._otRelTimer) { window.clearTimeout(view._otRelTimer); view._otRelTimer = null; }
     const activeScroller = modeRoot.querySelector(".cm-scroller, .markdown-preview-view")
       || (modeRoot.matches?.(".cm-scroller, .markdown-preview-view") ? modeRoot : null);
@@ -3638,7 +3883,7 @@ class TypefoldPlugin extends Plugin {
     view.containerEl.toggleClass("ot-type-page", active && !!typePage);
     view._otObj = active;
     if (!active) {
-      view.containerEl.removeClass("ot-cover-full", "ot-cover-inset", "ot-cover-top", "ot-has-banner", "ot-show-props", "ot-tf-props", "ot-hide-iz-icon", "ot-iz-colored");
+      view.containerEl.removeClass("ot-cover-full", "ot-cover-inset", "ot-cover-top", "ot-has-banner", "ot-show-props", "ot-tf-props", "ot-hide-iz-icon", "ot-iz-colored", "ot-icon-inline");
       view.containerEl.style.removeProperty("--ot-title-icon-color");
       view._otHadBanner = false;
       return;
@@ -3719,44 +3964,47 @@ class TypefoldPlugin extends Plugin {
       view.containerEl.toggleClass("ot-iz-colored", !!izColor);
       if (izColor) view.containerEl.style.setProperty("--ot-title-icon-color", izColor);
       else view.containerEl.style.removeProperty("--ot-title-icon-color");
-      // breadcrumb: right above the title (after the icon and the Add icon / Add cover row)
+      // Typefold owns in-note page icon rendering on decorated notes so Iconize never creates duplicate/misplaced icons
+      view.containerEl.toggleClass("ot-hide-iz-icon", true);
+
+      let crumbs = null;
       if (this.settings.showBreadcrumb !== false && this.settings.breadcrumbPlace === "title" && !typePage) {
-        const crumbs = this.renderBreadcrumb(file, typeKey, fnFolder);
-        if (crumbs) {
-          if (anchor) anchor.before(crumbs);
-          else if (wantHeader && header.isConnected) header.before(crumbs);
-          else insertBeforeAnchor(crumbs);
-        }
+        crumbs = this.renderBreadcrumb(file, typeKey, fnFolder);
       }
-      const izPlugin = this.iconizePlugin();
-      const izDrawsTitle = !!(izPlugin && izPlugin.data?.settings?.iconInTitleEnabled !== false);
-      const hasIzTitle = !!anchor?.previousElementSibling?.classList.contains("iconize-title-icon")
-        && !(typePage && this.settings.hideIconizeOnTypePages);
+
       const fIcon = fnFolder ? this.folderStyle(fnFolder.path) : null;
       const fIz = fnFolder ? this.iconizeInfo(fnFolder.path) : null;
       const fileIz = this.iconizeInfo(file.path);
+      const izRule = !fileIz?.name && !fnFolder && !(typePage && this.settings.hideIconizeOnTypePages) ? this.iconizeRuleFor(file) : null;
       const fFallbackColor = fIcon?.color || (typeKey ? this.colorFor(typeKey) : NO_COLOR);
       let ownRaw = null;
       let borrowedIcon = false;
-      if (fnFolder) {
-        if (fIcon?.icon && isImageIcon(fIcon.icon)) ownRaw = { icon: fIcon.icon, color: fIcon.color };
-        else if (this.settings.noteIcons?.[file.path]) ownRaw = this.settings.noteIcons[file.path];
-        else if (fIcon?.icon) ownRaw = { icon: fIcon.icon, color: fIcon.color };
-        else if (fIz?.name) ownRaw = { iconize: fIz, color: fIz.color || fFallbackColor };
-        else if (!izDrawsTitle && !hasIzTitle && fileIz?.name) ownRaw = { iconize: fileIz, color: fileIz.color || fFallbackColor };
-      } else if (!typePage) {
-        const pIc = !this.settings.noteIcons?.[file.path] && !fileIz?.name ? this.resolvedParentIcon(file) : null;
-        if (pIc) borrowedIcon = true;
-        ownRaw = this.settings.noteIcons?.[file.path]
-          || pIc
-          || (!izDrawsTitle && !hasIzTitle && fileIz?.name ? { iconize: fileIz, color: fileIz.color || NO_COLOR } : null);
+      if (iconPos !== "none") {
+        if (fnFolder) {
+          if (fIcon?.icon && isImageIcon(fIcon.icon)) ownRaw = { icon: fIcon.icon, color: fIcon.color };
+          else if (this.settings.noteIcons?.[file.path]) ownRaw = this.settings.noteIcons[file.path];
+          else if (fIcon?.icon) ownRaw = { icon: fIcon.icon, color: fIcon.color };
+          else if (fIz?.name) ownRaw = { iconize: fIz, color: fIz.color || fFallbackColor };
+          else if (fileIz?.name) ownRaw = { iconize: fileIz, color: fileIz.color || fFallbackColor };
+        } else if (!typePage) {
+          const pIc = !this.settings.noteIcons?.[file.path] && !fileIz?.name ? this.resolvedParentIcon(file) : null;
+          if (pIc) borrowedIcon = true;
+          ownRaw = this.settings.noteIcons?.[file.path]
+            || (fileIz?.name ? { iconize: fileIz, color: fileIz.color || NO_COLOR } : null)
+            || pIc
+            || (izRule?.icon ? { iconize: { name: izRule.icon, color: izRule.color }, color: izRule.color || NO_COLOR } : null);
+        } else if (!this.settings.hideIconizeOnTypePages && fileIz?.name) {
+          ownRaw = { iconize: fileIz, color: fileIz.color || NO_COLOR };
+        }
       }
       const isImg = !!(ownRaw?.icon && isImageIcon(ownRaw.icon));
       const own = ownRaw;
-      // Whenever Typefold renders its own page icon, hide any Iconize title icon so two icons can never appear together
-      view.containerEl.toggleClass("ot-hide-iz-icon", !!own);
+      const isInlineIcon = iconPos === "inline" && !!own;
+      view.containerEl.toggleClass("ot-icon-inline", isInlineIcon);
+
+      let pi = null;
       if (own) {
-        const pi = createDiv("ot-note-header ot-page-icon" + (isImg ? " ot-page-icon-img" : ""));
+        pi = createDiv("ot-note-header ot-page-icon" + (isInlineIcon ? " is-inline" : "") + (isImg ? " ot-page-icon-img" : ""));
         const pColor = own.color && own.color !== NO_COLOR ? own.color : "var(--text-normal)";
         pi.style.setProperty("--ot-color", pColor);
         if (own.iconize) {
@@ -3774,10 +4022,31 @@ class TypefoldPlugin extends Plugin {
             if (borrowedIcon) new NoteIconModal(this, file).open();
             else this.pageIconMenu(evt, pi, file, fnFolder, typeKey, own.icon);
           };
+        } else {
+          pi.setAttr("aria-label", "Right-click to change icon");
+          pi.oncontextmenu = (evt) => {
+            evt.preventDefault();
+            if (fnFolder && typeKey) new TypeConfigModal(this, this.folderKey(typeKey, fnFolder.path), () => this.afterIconChange(file)).open();
+            else new NoteIconModal(this, file).open();
+          };
         }
-        if (anchor) anchor.before(pi);
-        else if (wantHeader && header.isConnected) header.before(pi);
-        else insertBeforeAnchor(pi);
+      }
+
+      // Order:
+      // - above:  [top banner] → [pi] → [crumbs] → [anchor title] → [header chips]
+      // - inline: [top banner] → [crumbs] → [pi.is-inline] [anchor title] → [header chips]
+      const placeBeforeTitle = (node) => {
+        if (!node) return;
+        if (anchor) anchor.before(node);
+        else if (wantHeader && header.isConnected) header.before(node);
+        else insertBeforeAnchor(node);
+      };
+      if (isInlineIcon) {
+        placeBeforeTitle(crumbs);
+        placeBeforeTitle(pi);
+      } else {
+        placeBeforeTitle(pi);
+        placeBeforeTitle(crumbs);
       }
       if (activeScroller && savedScroll > 0 && Math.abs(activeScroller.scrollTop - savedScroll) >= 1) {
         activeScroller.scrollTop = savedScroll;
@@ -3856,7 +4125,8 @@ class TypefoldPlugin extends Plugin {
         const st = this.bannerStyle(bpath);
         m.addItem((i) => i.setTitle("Fill").setIcon("maximize").setChecked(st.fit === "fill").onClick(async () => { await this.setBannerStyle(bpath, { fit: "fill" }); this.applyBannerStyle(box, bpath); }));
         m.addItem((i) => i.setTitle("Fit").setIcon("minimize").setChecked(st.fit === "fit").onClick(async () => { await this.setBannerStyle(bpath, { fit: "fit" }); this.applyBannerStyle(box, bpath); }));
-        if (st.fit === "fill") m.addItem((i) => i.setTitle("Reposition").setIcon("move").onClick(() => this.repositionBanner(box, bpath)));
+        m.addItem((i) => i.setTitle("Reposition & crop").setIcon("crop").onClick(() => this.repositionBanner(box, bpath)));
+        this.addBannerBgItems(m, box, bpath);
         m.addSeparator();
       }
       m.addItem((i) => i.setTitle("Change banner").setIcon("image").onClick(() => new BannerPickerModal(this, file).open()));
@@ -3968,14 +4238,20 @@ class TypefoldPlugin extends Plugin {
       if (willOpen && !nProps) this.app.commands.executeCommandById("markdown:add-metadata-property");
     };
 
-    // Back links / Outgoing links toggle chip
+    // Back links / Outgoing links toggle chip (counts only on closed notes; full group scan runs lazily when opened)
     let hasRelated = false;
     if (this.settings.showRelated !== false) {
       this.relatedOpen ||= new Set();
-      const inGroups = this.relatedGroups(file, "in");
-      const outGroups = this.relatedGroups(file, "out");
-      const inN = inGroups.reduce((a, g) => a + g.files.length, 0);
-      const outN = outGroups.reduce((a, g) => a + g.files.length, 0);
+      let inN = 0, outN = 0;
+      for (const src of this.backlinksOf(file)) {
+        const k = this.typeOfFile(src);
+        if (!(k && this.settings.types[k]?.hidden)) inN++;
+      }
+      for (const src of this.outlinksOf(file)) {
+        if (this.isFolderNote?.(src)) continue;
+        const k = this.typeOfFile(src);
+        if (!(k && this.settings.types[k]?.hidden)) outN++;
+      }
       const total = inN + outN;
       if (total) {
         hasRelated = true;
@@ -3994,7 +4270,7 @@ class TypefoldPlugin extends Plugin {
           rchip.setAttr("aria-label", willOpen ? `Hide links (${tipBase})` : `Show links (${tipBase})`);
           header._otRelBox?.redraw();
         };
-        header._otRelGroups = { in: inGroups, out: outGroups };
+        header._otRelGroups = null;
       }
     }
 
@@ -4022,7 +4298,8 @@ class TypefoldPlugin extends Plugin {
         const st = this.bannerStyle(bpath);
         m.addItem((i) => i.setTitle("Fill").setIcon("maximize").setChecked(st.fit === "fill").onClick(async () => { await this.setBannerStyle(bpath, { fit: "fill" }); this.applyBannerStyle(box, bpath); }));
         m.addItem((i) => i.setTitle("Fit").setIcon("minimize").setChecked(st.fit === "fit").onClick(async () => { await this.setBannerStyle(bpath, { fit: "fit" }); this.applyBannerStyle(box, bpath); }));
-        if (st.fit === "fill") m.addItem((i) => i.setTitle("Reposition").setIcon("move").onClick(() => this.repositionBanner(box, bpath)));
+        m.addItem((i) => i.setTitle("Reposition & crop").setIcon("crop").onClick(() => this.repositionBanner(box, bpath)));
+        this.addBannerBgItems(m, box, bpath);
         m.addSeparator();
       }
       m.addItem((i) => i.setTitle("Change banner").setIcon("image").onClick(() => new BannerPickerModal(this, file).open()));
@@ -4088,10 +4365,11 @@ class TypefoldPlugin extends Plugin {
 
   /** inject banner, page icon, and optional under-title chips/properties into Obsidian's native PDF export (.print) */
   decoratePrint(printRoot, sourcePath) {
+    try {
     if (!printRoot || !sourcePath || this.settings.pdfExportHeader === "off") return;
     if (printRoot.dataset.otPdfDone === sourcePath) return;
     const file = this.app.vault.getAbstractFileByPath(sourcePath);
-    if (!(file instanceof TFile)) return;
+    if (!file || file instanceof TFolder) return;
     const typeKey = this.typeOfFile(file);
     const fnFolder = this.folderOfFolderNote(file);
     const typePage = this.typePageKey(file);
@@ -4101,7 +4379,11 @@ class TypefoldPlugin extends Plugin {
     const pdfMode = this.settings.pdfExportHeader || "all";
     const pv = printRoot.querySelector(".markdown-preview-sizer") || printRoot.querySelector(".markdown-preview-view") || printRoot;
     pv.querySelectorAll(":scope > .ot-pdf-top, :scope > .ot-pdf-icon, :scope > .ot-pdf-chipsrow").forEach((n) => n.remove());
-    const titleEl = pv.querySelector(".inline-title, h1.inline-title") || null;
+    let titleEl = pv.querySelector(".inline-title, h1.inline-title") || null;
+    if (!titleEl) {
+      const h1 = pv.querySelector(":scope > h1, :scope > div > h1");
+      if (h1 && h1.textContent?.trim() === file.basename) titleEl = h1;
+    }
 
     // 1) Banner
     let top = null;
@@ -4124,7 +4406,8 @@ class TypefoldPlugin extends Plugin {
 
     // 2) Page icon
     let pi = null;
-    if (this.settings.showPageIcons !== false) {
+    const pdfIconPos = this.pageIconPos();
+    if (pdfIconPos !== "none") {
       const fIcon = fnFolder ? this.folderStyle(fnFolder.path) : null;
       const fIz = fnFolder ? this.iconizeInfo(fnFolder.path) : null;
       const fileIz = this.iconizeInfo(file.path);
@@ -4138,11 +4421,11 @@ class TypefoldPlugin extends Plugin {
         else if (fileIz?.name) own = { iconize: fileIz, color: fileIz.color || fFallbackColor };
       } else if (!typePage) {
         const pIc = !this.settings.noteIcons?.[file.path] && !fileIz?.name ? this.resolvedParentIcon(file) : null;
-        own = this.settings.noteIcons?.[file.path] || pIc || (fileIz?.name ? { iconize: fileIz, color: fileIz.color || NO_COLOR } : null);
+        own = this.settings.noteIcons?.[file.path] || (fileIz?.name ? { iconize: fileIz, color: fileIz.color || NO_COLOR } : null) || pIc;
       }
       if (own) {
         const isImg = !!(own.icon && isImageIcon(own.icon));
-        pi = createDiv("ot-note-header ot-page-icon ot-pdf-icon" + (isImg ? " ot-page-icon-img" : ""));
+        pi = createDiv("ot-note-header ot-page-icon ot-pdf-icon" + (pdfIconPos === "inline" ? " is-inline" : "") + (isImg ? " ot-page-icon-img" : ""));
         const pColor = own.color && own.color !== NO_COLOR ? own.color : "var(--text-normal)";
         pi.style.setProperty("--ot-color", pColor);
         if (own.iconize) {
@@ -4228,6 +4511,7 @@ class TypefoldPlugin extends Plugin {
         else pv.prepend(hdr);
       }
     }
+    } catch (e) { console.warn("Typefold: PDF export header", e); }
   }
 
   /** toggleable Linked from / Links to panel under the title chip bar */
@@ -4313,12 +4597,22 @@ class TypefoldPlugin extends Plugin {
     // no folder names on the banner: the breadcrumb already shows where the note is
   }
 
-  /* ── banner fill / fit / position (per note, kept in settings) ── */
-  bannerStyle(path) { return Object.assign({ fit: "fill", x: 50, y: 50 }, this.settings.bannerStyles?.[path] || {}); }
+  /* ── banner fill / fit / position / zoom-crop / background (per note & Home, kept in settings) ── */
+  bannerStyle(path) {
+    const raw = this.settings.bannerStyles?.[path] || {};
+    const z = Number(raw.zoom);
+    return Object.assign({ fit: "fill", x: 50, y: 50, bg: "" }, raw, {
+      zoom: Number.isFinite(z) && z >= 0.25 ? Math.min(4, z) : 1,
+      bg: typeof raw.bg === "string" ? raw.bg.trim() : "",
+    });
+  }
   async setBannerStyle(path, patch) {
     this.settings.bannerStyles ||= {};
     const next = Object.assign(this.bannerStyle(path), patch);
-    if (next.fit === "fill" && next.x === 50 && next.y === 50 && !next.width) delete this.settings.bannerStyles[path];
+    if (!Number.isFinite(next.zoom) || Math.abs(next.zoom - 1) < 0.005) delete next.zoom;
+    else next.zoom = Math.round(Math.min(4, Math.max(0.25, next.zoom)) * 100) / 100;
+    if (!next.bg) delete next.bg;
+    if (next.fit === "fill" && next.x === 50 && next.y === 50 && !next.zoom && !next.width && !next.bg) delete this.settings.bannerStyles[path];
     else this.settings.bannerStyles[path] = next;
     await this.saveData(this.settings);
   }
@@ -4346,7 +4640,54 @@ class TypefoldPlugin extends Plugin {
   applyBannerStyle(box, path) {
     const st = this.bannerStyle(path), img = box.querySelector("img");
     box.toggleClass("is-fit", st.fit === "fit");
-    if (img) img.style.setProperty("object-position", `${st.x}% ${st.y}%`, "important");
+    box.toggleClass("is-zoomed-out", st.zoom < 1);
+    box.toggleClass("has-custom-bg", !!st.bg);
+    if (st.bg) box.style.setProperty("--ot-banner-bg", st.bg);
+    else box.style.removeProperty("--ot-banner-bg");
+    if (img) {
+      img.style.setProperty("object-position", `${st.x}% ${st.y}%`, "important");
+      if (Math.abs(st.zoom - 1) >= 0.005) {
+        img.style.setProperty("transform-origin", `${st.x}% ${st.y}%`, "important");
+        img.style.setProperty("transform", `scale(${st.zoom})`, "important");
+      } else {
+        img.style.removeProperty("transform-origin");
+        img.style.removeProperty("transform");
+      }
+    }
+  }
+  /** pick a custom background colour for a banner's empty/Fit space (or reset to theme body colour) */
+  pickBannerBgColor(box, path) {
+    const st = this.bannerStyle(path);
+    const inp = document.body.createEl("input", {
+      type: "color",
+      value: /^#[0-9a-f]{6}$/i.test(st.bg) ? st.bg : "#ffffff",
+      attr: { style: "position:fixed;left:-9999px;top:-9999px;opacity:0;" },
+    });
+    let saved = false;
+    const commit = async () => {
+      if (saved) return;
+      saved = true;
+      await this.setBannerStyle(path, { bg: inp.value });
+      this.applyBannerStyle(box, path);
+      inp.remove();
+    };
+    inp.oninput = () => { box.addClass("has-custom-bg"); box.style.setProperty("--ot-banner-bg", inp.value); };
+    inp.onchange = commit;
+    inp.onblur = () => window.setTimeout(() => { if (inp.isConnected) inp.remove(); }, 200);
+    inp.click();
+  }
+  addBannerBgItems(m, box, path) {
+    const st = this.bannerStyle(path);
+    m.addItem((i) => {
+      i.setTitle("Background color").setIcon("paint-bucket");
+      const sub = i.setSubmenu?.();
+      const target = sub || m;
+      target.addItem((s2) => s2.setTitle(sub ? "Theme background (default)" : "Background: Theme default").setChecked(!st.bg).onClick(async () => {
+        await this.setBannerStyle(path, { bg: "" });
+        this.applyBannerStyle(box, path);
+      }));
+      target.addItem((s2) => s2.setTitle(sub ? "Custom color…" : "Background: Custom color…").setIcon("palette").setChecked(!!st.bg).onClick(() => this.pickBannerBgColor(box, path)));
+    });
   }
   /* ── light / dark banners: an image with a same-named copy in a "dark" folder next to it switches with the theme ── */
   lightTwinOf(f) {
@@ -4367,6 +4708,10 @@ class TypefoldPlugin extends Plugin {
     }
     return (this._twins = map);
   }
+  /** whether a banner image has a matching light/dark twin in a sibling "dark" folder */
+  hasThemeTwin(src) {
+    return !!(src && this.themeTwins().has(String(src).split("?")[0]));
+  }
   /** the light or dark copy of a banner image, whichever fits the current theme */
   themedSrc(src) {
     const pair = this.themeTwins().get(String(src).split("?")[0]);
@@ -4376,14 +4721,17 @@ class TypefoldPlugin extends Plugin {
   /** after a theme switch: swap every banner on screen to its matching copy */
   rethemeBanners() {
     document.querySelectorAll("img[data-ot-src]").forEach((img) => {
-      const next = this.themedSrc(img.dataset.otSrc);
+      const src = img.dataset.otSrc;
+      const next = this.themedSrc(src);
       if (img.getAttribute("src") !== next) img.setAttribute("src", next);
+      img.closest(".ot-banner")?.toggleClass("ot-banner-no-twin", !this.hasThemeTwin(src));
     });
   }
   bannerImage(parent, src, path, file) {
     const box = parent.createDiv("ot-banner");
     box.createEl("img", { attr: { src: this.themedSrc(src), "data-ot-src": src } });
     box.dataset.bannerPath = path;
+    box.toggleClass("ot-banner-no-twin", !this.hasThemeTwin(src));
     this.applyBannerStyle(box, path);
     box.oncontextmenu = (evt) => { evt.preventDefault(); this.bannerMenu(evt, box, path, file); };
     return box;
@@ -4395,8 +4743,9 @@ class TypefoldPlugin extends Plugin {
     if (page) { this.addBannerWidthItems(m, page); m.addSeparator(); }
     m.addItem((i) => i.setTitle("Fill").setIcon("maximize").setChecked(st.fit === "fill").onClick(async () => { await this.setBannerStyle(path, { fit: "fill" }); this.applyBannerStyle(box, path); }));
     m.addItem((i) => i.setTitle("Fit").setIcon("minimize").setChecked(st.fit === "fit").onClick(async () => { await this.setBannerStyle(path, { fit: "fit" }); this.applyBannerStyle(box, path); }));
-    if (st.fit === "fill") m.addItem((i) => i.setTitle("Reposition").setIcon("move").onClick(() => this.repositionBanner(box, path)));
-    if (st.x !== 50 || st.y !== 50) m.addItem((i) => i.setTitle("Reset position").setIcon("rotate-ccw").onClick(async () => { await this.setBannerStyle(path, { x: 50, y: 50 }); this.applyBannerStyle(box, path); }));
+    m.addItem((i) => i.setTitle("Reposition & crop").setIcon("crop").onClick(() => this.repositionBanner(box, path)));
+    this.addBannerBgItems(m, box, path);
+    if (st.x !== 50 || st.y !== 50 || Math.abs(st.zoom - 1) >= 0.005 || st.bg) m.addItem((i) => i.setTitle("Reset crop & style").setIcon("rotate-ccw").onClick(async () => { await this.setBannerStyle(path, { x: 50, y: 50, zoom: 1, bg: "" }); this.applyBannerStyle(box, path); }));
     if (file && file.path === path && this.bannerKey(file)) {
       const isTypePage = !!this.typePageKey(file);
       m.addSeparator();
@@ -4405,25 +4754,72 @@ class TypefoldPlugin extends Plugin {
     }
     m.showAtMouseEvent(evt);
   }
-  /** drag the image inside the banner (mouse or touch), then Save */
+  /** drag & zoom-crop the image inside the banner (25%–400%, mouse, wheel, or touch), then Save */
   repositionBanner(box, path) {
     const img = box.querySelector("img");
     if (!img || box.hasClass("is-repositioning")) return;
     const start = this.bannerStyle(path);
-    let { x, y } = start;
+    let { fit, x, y, zoom, bg } = start;
+    if (!Number.isFinite(zoom) || zoom < 0.25) zoom = 1;
     box.addClass("is-repositioning");
     const bar = box.createDiv("ot-banner-reposition");
-    bar.createSpan({ cls: "ot-banner-reposition-hint", text: "Drag the image to reposition" });
+    const fitBtn = bar.createEl("button", { cls: "ot-banner-fit-btn", text: fit === "fit" ? "Fit" : "Fill", attr: { "aria-label": "Toggle Fill / Fit" } });
+    const zoomWrap = bar.createDiv("ot-banner-zoom");
+    const zIcon = zoomWrap.createSpan("ot-banner-zoom-icon");
+    setIcon(zIcon, "zoom-in");
+    const slider = zoomWrap.createEl("input", { type: "range", attr: { min: "25", max: "400", step: "5", value: String(Math.round(zoom * 100)) } });
+    const pct = zoomWrap.createSpan({ cls: "ot-banner-zoom-pct", text: `${Math.round(zoom * 100)}%` });
+    const bgWrap = bar.createEl("label", { cls: "ot-banner-bg-pick", attr: { "aria-label": "Banner background color (default matches theme body)" } });
+    bgWrap.createSpan({ text: "Bg" });
+    const bgInp = bgWrap.createEl("input", { type: "color", value: /^#[0-9a-f]{6}$/i.test(bg) ? bg : "#ffffff" });
+    const bgReset = bar.createEl("button", { cls: "ot-banner-bg-reset", text: "Auto", attr: { "aria-label": "Match theme background" } });
+    const reset = bar.createEl("button", { text: "Reset" });
     const cancel = bar.createEl("button", { text: "Cancel" });
     const save = bar.createEl("button", { cls: "mod-cta", text: "Save" });
+
+    const paint = () => {
+      box.toggleClass("is-fit", fit === "fit");
+      box.toggleClass("is-zoomed-out", zoom < 1);
+      fitBtn.setText(fit === "fit" ? "Fit" : "Fill");
+      img.style.setProperty("object-position", `${x}% ${y}%`, "important");
+      if (Math.abs(zoom - 1) >= 0.005) {
+        img.style.setProperty("transform-origin", `${x}% ${y}%`, "important");
+        img.style.setProperty("transform", `scale(${zoom})`, "important");
+      } else {
+        img.style.removeProperty("transform-origin");
+        img.style.removeProperty("transform");
+      }
+      box.toggleClass("has-custom-bg", !!bg);
+      if (bg) box.style.setProperty("--ot-banner-bg", bg);
+      else box.style.removeProperty("--ot-banner-bg");
+      bgReset.toggle(!!bg);
+      slider.value = String(Math.round(zoom * 100));
+      pct.setText(`${Math.round(zoom * 100)}%`);
+    };
+    paint();
+
+    const onWheel = (e) => {
+      if (e.target.closest(".ot-banner-reposition")) return;
+      e.preventDefault();
+      zoom = Math.min(4, Math.max(0.25, zoom + (e.deltaY < 0 ? 0.05 : -0.05)));
+      paint();
+    };
+    box.addEventListener("wheel", onWheel, { passive: false });
+
     const finish = async (keep) => {
       box.removeClass("is-repositioning");
+      box.removeEventListener("wheel", onWheel);
       bar.remove();
       box.onpointerdown = null;
-      if (keep) await this.setBannerStyle(path, { x: Math.round(x), y: Math.round(y) });
-      else ({ x, y } = start);
+      if (keep) await this.setBannerStyle(path, { fit, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, zoom: Math.round(zoom * 100) / 100, bg });
+      else ({ fit, x, y, zoom, bg } = start);
       this.applyBannerStyle(box, path);
     };
+    fitBtn.onclick = (e) => { e.stopPropagation(); fit = fit === "fit" ? "fill" : "fit"; paint(); };
+    slider.oninput = (e) => { e.stopPropagation(); zoom = Math.min(4, Math.max(0.25, Number(slider.value) / 100)); paint(); };
+    bgInp.oninput = (e) => { e.stopPropagation(); bg = bgInp.value; paint(); };
+    bgReset.onclick = (e) => { e.stopPropagation(); bg = ""; paint(); };
+    reset.onclick = (e) => { e.stopPropagation(); fit = "fill"; x = 50; y = 50; zoom = 1; bg = ""; paint(); };
     cancel.onclick = (e) => { e.stopPropagation(); finish(false); };
     save.onclick = (e) => { e.stopPropagation(); finish(true); };
     box.onpointerdown = (e) => {
@@ -4432,13 +4828,14 @@ class TypefoldPlugin extends Plugin {
       try { box.setPointerCapture(e.pointerId); } catch (err) {}
       const bw = box.clientWidth, bh = box.clientHeight;
       const nw = img.naturalWidth || bw, nh = img.naturalHeight || bh;
-      const scale = Math.max(bw / nw, bh / nh);
-      const overX = nw * scale - bw, overY = nh * scale - bh; // how far the covered image overflows the box
+      const baseScale = fit === "fit" ? Math.min(bw / nw, bh / nh) : Math.max(bw / nw, bh / nh);
+      const effDiffX = nw * baseScale * zoom - bw;
+      const effDiffY = nh * baseScale * zoom - bh;
       const sx = e.clientX, sy = e.clientY, x0 = x, y0 = y;
       const move = (ev) => {
-        if (overX > 1) x = Math.min(100, Math.max(0, x0 - ((ev.clientX - sx) / overX) * 100));
-        if (overY > 1) y = Math.min(100, Math.max(0, y0 - ((ev.clientY - sy) / overY) * 100));
-        img.style.setProperty("object-position", `${x}% ${y}%`, "important");
+        if (Math.abs(effDiffX) > 1) x = Math.min(100, Math.max(0, x0 - ((ev.clientX - sx) / effDiffX) * 100));
+        if (Math.abs(effDiffY) > 1) y = Math.min(100, Math.max(0, y0 - ((ev.clientY - sy) / effDiffY) * 100));
+        paint();
       };
       const up = () => { box.removeEventListener("pointermove", move); box.removeEventListener("pointerup", up); box.removeEventListener("pointercancel", up); };
       box.addEventListener("pointermove", move);
@@ -4616,10 +5013,17 @@ class TypefoldPlugin extends Plugin {
       if (el.style.width) el.style.width = "";
     }
   }
-  /** keep covers fitted when the pane is resized (one observer per note view) */
+  /** keep covers fitted when the pane is resized (one rAF-throttled observer per note view) */
   watchCover(view) {
     if (view._otCoverRO) return;
-    const ro = new ResizeObserver(() => view.contentEl.querySelectorAll(".ot-note-top").forEach((t) => this.fitCover(t)));
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        view.contentEl.querySelectorAll(".ot-note-top").forEach((t) => this.fitCover(t));
+      });
+    });
     view.contentEl.querySelectorAll(".cm-scroller, .markdown-preview-view").forEach((sc) => ro.observe(sc));
     view._otCoverRO = ro;
     (this._coverROs ||= new Set()).add(ro);
@@ -6809,6 +7213,12 @@ class TypefoldPlugin extends Plugin {
     if (m.has(id)) return m.get(id);
     const dest = this.app.metadataCache.getFirstLinkpathDest(linktext.split(/[#^|]/)[0], sourcePath);
     if (!dest) { m.set(id, null); return null; }
+    const dm = (this._destIconCache ||= new Map());
+    if (dm.has(dest.path)) {
+      const hit = dm.get(dest.path);
+      m.set(id, hit);
+      return hit;
+    }
     const key = this.typeOfFile(dest);
     const noteCol = this.settings.noteColors?.[dest.path];
     const fallbackColor = (noteCol && noteCol !== NO_COLOR ? noteCol : null) || (key ? this.colorFor(key) : NO_COLOR);
@@ -6826,6 +7236,7 @@ class TypefoldPlugin extends Plugin {
     }
     if (!info && key) info = { icon: this.iconFor(key), color: fallbackColor, key };
     if (!info && noteCol && noteCol !== NO_COLOR) info = { icon: "file-text", color: noteCol, key };
+    dm.set(dest.path, info);
     m.set(id, info);
     return info;
   }
@@ -6887,7 +7298,27 @@ class TypefoldPlugin extends Plugin {
     };
     return ViewPlugin.fromClass(class {
       constructor(view) { this.decorations = build(view); }
-      update(u) { if (u.docChanged || u.viewportChanged || u.transactions.some((t) => t.reconfigured)) this.decorations = build(u.view); }
+      update(u) {
+        if (u.viewportChanged || u.transactions.some((t) => t.reconfigured)) {
+          this.decorations = build(u.view);
+          return;
+        }
+        if (!u.docChanged) return;
+        // fast path: plain prose typing that doesn't touch wikilink syntax just shifts existing widgets
+        let touchesLink = false;
+        u.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+          if (touchesLink) return;
+          const ins = inserted.toString();
+          if (ins.includes("[") || ins.includes("]")) { touchesLink = true; return; }
+          if (toA > fromA) {
+            const del = u.startState.doc.sliceString(fromA, toA);
+            if (del.includes("[") || del.includes("]")) { touchesLink = true; return; }
+          }
+          const line = u.state.doc.lineAt(fromB);
+          if (line.text.includes("[[")) touchesLink = true;
+        });
+        this.decorations = touchesLink ? build(u.view) : this.decorations.map(u.changes);
+      }
     }, { decorations: (v) => v.decorations });
   }
 }
@@ -7863,6 +8294,10 @@ class HomeView extends ItemView {
     const p = this.plugin, has = !!p.homeBannerSrc();
     menu.addSeparator();
     menu.addItem((i) => i.setTitle(has ? "Change banner" : "Add banner").setIcon("image").onClick(() => new TaskBgModal(p, (v) => p.setHomeLook({ homeBanner: v })).open()));
+    if (has) menu.addItem((i) => i.setTitle("Reposition & crop banner").setIcon("crop").onClick(() => {
+      const box = this.contentEl.querySelector(".ot-home-banner");
+      if (box) p.repositionBanner(box, "typefold:home");
+    }));
     if (has) menu.addItem((i) => i.setTitle("Remove banner").setIcon("trash-2").onClick(() => p.setHomeLook({ homeBanner: "" })));
     menu.addItem((i) => i.setTitle(p.settings.homeFont ? `Font: ${p.settings.homeFont}` : "Font").setIcon("type").onClick(() => {
       // a menu item has no mouse event to anchor to: open the font menu near the top right
@@ -7882,9 +8317,9 @@ class HomeView extends ItemView {
   recentFiles(limit) {
     const p = this.plugin;
     const bases = normalizePath(p.settings.basesFolder || "Typefold") + "/";
-    return this.app.vault.getMarkdownFiles()
-      .filter((f) => !f.path.startsWith(bases) && !p.isFolderNote(f) && !p.isTemplate(f) && !p.isArchived(f.path))
-      .sort((a, b) => b.stat.mtime - a.stat.mtime).slice(0, limit);
+    const eligible = this.app.vault.getMarkdownFiles()
+      .filter((f) => !f.path.startsWith(bases) && !p.isFolderNote(f) && !p.isTemplate(f) && !p.isArchived(f.path));
+    return topRecentFiles(eligible, limit);
   }
 
   render() {
@@ -7934,7 +8369,15 @@ class HomeView extends ItemView {
           }
         };
         requestAnimationFrame(fit);
-        if (!this._homeRO) { this._homeRO = new ResizeObserver(() => this._homeFit?.()); this._homeRO.observe(el); (p._coverROs ||= new Set()).add(this._homeRO); }
+        if (!this._homeRO) {
+          let hRaf = 0;
+          this._homeRO = new ResizeObserver(() => {
+            if (hRaf) return;
+            hRaf = requestAnimationFrame(() => { hRaf = 0; this._homeFit?.(); });
+          });
+          this._homeRO.observe(el);
+          (p._coverROs ||= new Set()).add(this._homeRO);
+        }
         this._homeFit = fit;
       }
       box.oncontextmenu = (evt) => {
@@ -7945,7 +8388,15 @@ class HomeView extends ItemView {
         m.addItem((i) => i.setTitle("Change banner").setIcon("image").onClick(() => new TaskBgModal(p, (v) => p.setHomeLook({ homeBanner: v })).open()));
         m.addItem((i) => i.setTitle("Fill").setIcon("maximize").setChecked(st.fit === "fill").onClick(async () => { await p.setBannerStyle("typefold:home", { fit: "fill" }); p.applyBannerStyle(box, "typefold:home"); }));
         m.addItem((i) => i.setTitle("Fit").setIcon("minimize").setChecked(st.fit === "fit").onClick(async () => { await p.setBannerStyle("typefold:home", { fit: "fit" }); p.applyBannerStyle(box, "typefold:home"); }));
-        if (st.fit === "fill") m.addItem((i) => i.setTitle("Reposition").setIcon("move").onClick(() => p.repositionBanner(box, "typefold:home")));
+        m.addItem((i) => i.setTitle("Reposition & crop").setIcon("crop").onClick(() => p.repositionBanner(box, "typefold:home")));
+        p.addBannerBgItems(m, box, "typefold:home");
+        if (!p.hasThemeTwin(bsrc)) {
+          m.addItem((i) => i.setTitle("Dim in dark mode").setIcon("moon").setChecked(p.settings.homeBannerDim !== false).onClick(async () => {
+            p.settings.homeBannerDim = p.settings.homeBannerDim === false;
+            await p.saveSettings(false);
+          }));
+        }
+        if (st.x !== 50 || st.y !== 50 || Math.abs(st.zoom - 1) >= 0.005 || st.bg) m.addItem((i) => i.setTitle("Reset crop & style").setIcon("rotate-ccw").onClick(async () => { await p.setBannerStyle("typefold:home", { x: 50, y: 50, zoom: 1, bg: "" }); p.applyBannerStyle(box, "typefold:home"); }));
         m.addSeparator();
         m.addItem((i) => i.setTitle("Remove banner").setIcon("trash-2").onClick(() => p.setHomeLook({ homeBanner: "" })));
         m.showAtMouseEvent(evt);
@@ -7990,6 +8441,9 @@ class HomeView extends ItemView {
         b.onclick = (e) => { e.stopPropagation(); onClick(e); };
       };
       lookBtn("image", "Change banner", () => new TaskBgModal(p, (v) => p.setHomeLook({ homeBanner: v })).open());
+      if (bannerEl.querySelector("img")) {
+        lookBtn("crop", "Crop / Reposition", () => p.repositionBanner(bannerEl, "typefold:home"));
+      }
       lookBtn("type", "Font", (evt) => p.homeFontMenu(evt));
     }
 
@@ -7997,6 +8451,10 @@ class HomeView extends ItemView {
     const sec1 = wrap.createDiv("ot-home-section ot-home-sec-types");
     const t1 = sec1.createDiv("ot-home-title");
     t1.createSpan({ text: "Object types" });
+    const addType = t1.createDiv({ cls: "ot-home-new-type", attr: { role: "button", "aria-label": "New type" } });
+    setIcon(addType.createSpan("ot-home-new-type-icon"), "plus");
+    addType.createSpan({ text: "New type" });
+    addType.onclick = () => new NewTypeModal(p).open();
     const toggleOnHome = async (key) => {
       const c = p.conf(key);
       if (c.hideOnHome) delete c.hideOnHome; else c.hideOnHome = true;
@@ -8024,7 +8482,7 @@ class HomeView extends ItemView {
       const recent = card.createDiv("ot-home-type-recent");
       const nNotes = this.hs().typeNotes;
       if (!nNotes) recent.remove();
-      [...files].sort((a, b) => b.stat.mtime - a.stat.mtime).slice(0, nNotes).forEach((f) => {
+      topRecentFiles(files, nNotes).forEach((f) => {
         const r = recent.createDiv({ cls: "ot-home-type-note", text: f.basename });
         r.onclick = (e) => { e.stopPropagation(); this.plugin.openFromPanel(f, e); };
       });
@@ -8034,10 +8492,6 @@ class HomeView extends ItemView {
         p.activateView(false).then(() => p.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view?.select?.(t.key, { noOpen: true }));
       };
     }
-    const addType = grid.createDiv("ot-home-type ot-home-type-new");
-    setIcon(addType.createDiv("ot-home-type-new-icon"), "plus");
-    addType.createDiv({ text: "New type" });
-    addType.onclick = () => new NewTypeModal(p).open();
 
     /* pinned */
     const pins = p.settings.pinned.map((x) => x.kind === "note" && this.app.vault.getAbstractFileByPath(x.id)).filter(Boolean);
@@ -8676,14 +9130,20 @@ class TypefoldView extends ItemView {
     this.registerDomEvent(document, "keydown", (e) => {
       if (e.key === "Escape" && this.multiSel?.size) this.clearMultiSel();
     });
+    let resizeRaf = 0;
     this.resizeObs = new ResizeObserver(() => {
-      const w = this.contentEl.clientWidth;
-      const split = !Platform.isPhone && w >= 320;
-      if (split !== this.split) { this.split = split; this.render(); return; }
-      if (split) {
-        const nav = this.contentEl.querySelector(":scope > .ot-nav-pane");
-        if (nav) nav.style.width = this.clampedNavWidth(w) + "px";
-      }
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (!this.contentEl.isConnected) return;
+        const w = this.contentEl.clientWidth;
+        const split = !Platform.isPhone && w >= 320;
+        if (split !== this.split) { this.split = split; this.render(); return; }
+        if (split) {
+          const nav = this.contentEl.querySelector(":scope > .ot-nav-pane");
+          if (nav) nav.style.width = this.clampedNavWidth(w) + "px";
+        }
+      });
     });
     this.resizeObs.observe(this.contentEl);
     if (!this.selected && this.plugin.settings.lastSelected) this.selected = this.plugin.settings.lastSelected;
@@ -8807,6 +9267,18 @@ class TypefoldView extends ItemView {
     }
     const ns = el.querySelector(".ot-nav-pane .ot-scroll"); if (ns) ns.scrollTop = navScroll;
     const ls = el.querySelector(".ot-list-pane .ot-list"); if (ls) ls.scrollTop = listScroll;
+    this.markActive();
+  }
+
+  /** re-render only the right-side note list pane without tearing down the sidebar tree */
+  renderListOnly() {
+    const lp = this.contentEl.querySelector(":scope > .ot-list-pane");
+    if (!lp) return;
+    this._pvIO?.disconnect(); this._pvIO = null;
+    const listScroll = lp.querySelector(".ot-list")?.scrollTop || 0;
+    lp.empty();
+    this.renderList(lp, !this.split);
+    const ls = lp.querySelector(".ot-list"); if (ls) ls.scrollTop = listScroll;
     this.markActive();
   }
 
@@ -9090,6 +9562,11 @@ class TypefoldView extends ItemView {
     if (!files.length) return;
     const sec = this.foldSection(scroll, "recents", "Recents");
     if (!sec) return;
+    sec.addClass("ot-recents-sec");
+    this.fillRecentsRows(sec, files);
+  }
+  fillRecentsRows(sec, files) {
+    const p = this.plugin;
     const active = this.app.workspace.getActiveFile()?.path;
     for (const f of files) {
       const r = sec.createDiv("ot-nav-row ot-folder-row ot-fav-row ot-file-row");
@@ -9108,12 +9585,23 @@ class TypefoldView extends ItemView {
         this.noteMenu(evt, f, (m) => m.addItem((i) => {
           i.setTitle("Remove from Recents").setIcon("x").onClick(async () => {
             p.settings.recentFiles = (p.settings.recentFiles || []).filter((x) => x !== f.path);
-            await p.saveSettings(false); this.render();
+            await p.saveSettings(false); this.updateRecents();
           });
           i.setSection?.("action");
         }));
       };
     }
+  }
+  /** lightweight in-place update of Recents rows without rebuilding the entire sidebar */
+  updateRecents() {
+    const p = this.plugin;
+    if (!p.settings.showRecents || p.settings.closedSections?.recents) return;
+    const sec = this.contentEl.querySelector(".ot-recents-sec");
+    if (!sec) { this.render(); return; }
+    const files = p.filesFor("smart:recent").slice(0, Math.max(1, p.settings.recentsCount || 7));
+    if (!files.length) { sec.remove(); return; }
+    sec.querySelectorAll(":scope > .ot-nav-row").forEach((el) => el.remove());
+    this.fillRecentsRows(sec, files);
   }
 
   /** "Favorites": the core Bookmarks list, drawn like subfolder rows */
@@ -9314,7 +9802,7 @@ class TypefoldView extends ItemView {
         bindFavDrag(r, list, it);
       }
     };
-    draw(s, items, 1);
+    draw(s, items, 0);
   }
 
   renderArchive(scroll) {
@@ -9362,11 +9850,17 @@ class TypefoldView extends ItemView {
 
   renderTagTree(parent, tag, depth, ownerRow) {
     const p = this.plugin;
-    const kids = p.childTags(tag);
-    if (!kids.length) return;
-    ownerRow.addClass("has-children");
     const nodeKey = tag ? "tag:" + tag : "file:tags";
     const open = !!p.settings.expanded[nodeKey];
+    let kids = null;
+    if (!open && !tag && typeof this.app.metadataCache.getTags === "function") {
+      const allTags = this.app.metadataCache.getTags();
+      if (!allTags || !Object.keys(allTags).length) return;
+    } else {
+      kids = p.childTags(tag);
+      if (!kids.length) return;
+    }
+    ownerRow.addClass("has-children");
     const chev = ownerRow.createSpan("ot-chevron");
     setIcon(chev, "chevron-right");
     chev.toggleClass("is-open", open);
@@ -9481,11 +9975,17 @@ class TypefoldView extends ItemView {
 
   renderFolderTree(parent, typeKey, folder, depth, ownerRow) {
     const p = this.plugin;
-    const kids = p.subfolders(typeKey, folder);
-    const files = folder ? this.treeFiles(folder) : [];
-    if (!kids.length && !files.length) return;
     const nodeKey = depth === 1 ? typeKey : p.folderKey(typeKey, folder);
     const open = !!p.settings.expanded[nodeKey];
+    let kids = null, files = null;
+    if (!open) {
+      const hasKids = p.hasSubfolders(typeKey, folder) || (folder ? this.treeFiles(folder).length > 0 : false);
+      if (!hasKids) return;
+    } else {
+      kids = p.subfolders(typeKey, folder);
+      files = folder ? this.treeFiles(folder) : [];
+      if (!kids.length && !files.length) return;
+    }
     const chev = ownerRow.createSpan("ot-chevron");
     setIcon(chev, "chevron-right");
     chev.toggleClass("is-open", open);
@@ -10790,6 +11290,14 @@ class TypefoldView extends ItemView {
   }
 
   markActive() {
+    if (this._markRaf) return;
+    this._markRaf = requestAnimationFrame(() => {
+      this._markRaf = 0;
+      if (!this.contentEl.isConnected) return;
+      this._applyMarkActive();
+    });
+  }
+  _applyMarkActive() {
     // highlight what the main area shows (Home, the tasks view, a type page); otherwise the list's selection
     // the sidebar's own selection only counts while its list panel is open;
     // with the panel closed, the highlight follows the main area (nothing for an ordinary note)
@@ -10817,16 +11325,90 @@ class BannerPickerModal extends SuggestModal {
   constructor(plugin, file) {
     super(plugin.app);
     this.plugin = plugin; this.file = file;
-    this.setPlaceholder("Search vault images, or paste an image URL");
+    const rawFolder = String(plugin.settings.bannerFolder || "").trim();
+    const normFolder = rawFolder && rawFolder !== "/" ? normalizePath(rawFolder) : "";
+    this.bannerFolder = normFolder;
+    this.showAll = !normFolder;
+    this.setPlaceholder(normFolder ? `Search banners in ${normFolder}, or paste an image URL` : "Search vault images, or paste an image URL");
     this.modalEl.addClass("ot-banner-modal");
-    this.images = plugin.app.vault.getFiles().filter((f) => IMG_EXT.includes(f.extension.toLowerCase()) && !plugin.lightTwinOf(f))
+    const all = plugin.app.vault.getFiles().filter((f) => IMG_EXT.includes(f.extension.toLowerCase()) && !plugin.lightTwinOf(f))
       .sort((a, b) => b.stat.mtime - a.stat.mtime);
+    this.images = all;
+    if (normFolder) {
+      const pref = normFolder + "/";
+      this.folderImages = all.filter((f) => f.path.startsWith(pref));
+      this.otherImages = all.filter((f) => !f.path.startsWith(pref));
+    } else {
+      this.folderImages = [];
+      this.otherImages = all;
+    }
+  }
+  onOpen() {
+    super.onOpen();
+    if (this.bannerFolder && this.resultContainerEl) {
+      const bar = createDiv("ot-banner-scope");
+      const folderName = this.bannerFolder.split("/").pop() || this.bannerFolder;
+      const bFolder = bar.createEl("button", {
+        cls: "ot-banner-scope-btn",
+        attr: { type: "button", "aria-label": this.bannerFolder },
+      });
+      setIcon(bFolder.createSpan("ot-banner-scope-ic"), "folder");
+      bFolder.createSpan({ text: `${folderName} (${this.folderImages.length})` });
+      const bAll = bar.createEl("button", {
+        cls: "ot-banner-scope-btn",
+        attr: { type: "button" },
+      });
+      setIcon(bAll.createSpan("ot-banner-scope-ic"), "images");
+      bAll.createSpan({ text: `All images (${this.images.length})` });
+      this._syncScopeBar = () => {
+        bFolder.toggleClass("is-active", !this.showAll);
+        bAll.toggleClass("is-active", this.showAll);
+        this.setPlaceholder(this.showAll
+          ? "Search all vault images, or paste an image URL"
+          : `Search banners in ${this.bannerFolder}, or paste an image URL`);
+      };
+      bFolder.onclick = (e) => { e.preventDefault(); this.setShowAll(false); };
+      bAll.onclick = (e) => { e.preventDefault(); this.setShowAll(true); };
+      this._syncScopeBar();
+      this.resultContainerEl.before(bar);
+    }
+  }
+  setShowAll(next) {
+    if (this.showAll === !!next) return;
+    this.showAll = !!next;
+    this._syncScopeBar?.();
+    if (typeof this.updateSuggestions === "function") this.updateSuggestions();
+    else this.inputEl?.dispatchEvent(new Event("input"));
+    this.inputEl?.focus();
+  }
+  selectSuggestion(item, evt) {
+    if (item?.toggleAll) {
+      this.setShowAll(!this.showAll);
+      return;
+    }
+    super.selectSuggestion(item, evt);
   }
   getSuggestions(q) {
     q = q.trim();
     if (/^https?:\/\//.test(q)) return [{ url: q }];
     const ql = q.toLowerCase();
-    const out = this.images.filter((f) => !ql || f.path.toLowerCase().includes(ql)).slice(0, 60).map((f) => ({ file: f }));
+    const match = (f) => !ql || f.path.toLowerCase().includes(ql);
+    let out;
+    if (this.bannerFolder) {
+      const inFolder = this.folderImages.filter(match);
+      if (this.showAll) {
+        const rest = this.otherImages.filter(match);
+        out = [...inFolder, ...rest].slice(0, 80).map((f) => ({ file: f }));
+      } else {
+        out = inFolder.slice(0, 60).map((f) => ({ file: f }));
+        const restCount = ql ? this.otherImages.filter(match).length : this.otherImages.length;
+        if (restCount > 0) {
+          out.push({ toggleAll: true, toAll: true, count: restCount });
+        }
+      }
+    } else {
+      out = this.images.filter(match).slice(0, 60).map((f) => ({ file: f }));
+    }
     // borrow a banner from a folder above or from an object type
     if (this.file && !this.plugin.typePageKey?.(this.file)) {
       const srcs = this.plugin.bannerSources(this.file)
@@ -10837,6 +11419,15 @@ class BannerPickerModal extends SuggestModal {
   }
   renderSuggestion(item, el) {
     el.addClass("ot-banner-option");
+    if (item.toggleAll) {
+      el.addClass("ot-banner-toggle-all");
+      const sw = el.createDiv("ot-banner-option-img ot-banner-option-more");
+      setIcon(sw, "images");
+      const t = el.createDiv("ot-banner-option-text");
+      t.createDiv({ text: "Show all vault images" });
+      t.createDiv({ cls: "ot-banner-option-path", text: `+${item.count} more outside ${this.bannerFolder}` });
+      return;
+    }
     if (item.borrow) {
       const x = item.borrow;
       if (x.src) el.createEl("img", { cls: "ot-banner-option-img", attr: { src: x.src } });
@@ -10858,6 +11449,7 @@ class BannerPickerModal extends SuggestModal {
     t.createDiv({ cls: "ot-banner-option-path", text: item.url || item.file.parent?.path || "/" });
   }
   async onChooseSuggestion(item) {
+    if (item?.toggleAll) return;
     if (item.borrow) {
       if (this.plugin.bannerKey(this.file)) await this.plugin.setBanner(this.file, null);
       await this.plugin.setDefaultBanner(this.file, item.borrow.id);
@@ -10870,7 +11462,7 @@ class BannerPickerModal extends SuggestModal {
 /** the banner picker, reused to pick a Tasks background */
 class TaskBgModal extends BannerPickerModal {
   constructor(plugin, onPick) { super(plugin, null); this.onPick = onPick; this.setPlaceholder("Pick a background image, or paste an image URL"); }
-  onChooseSuggestion(item) { this.onPick(item.url || item.file.path); }
+  onChooseSuggestion(item) { if (item?.toggleAll) return; this.onPick(item.url || item.file.path); }
 }
 
 /** folder picker for moving multiple selected files at once */
@@ -10931,15 +11523,14 @@ class ConfirmModal extends Modal {
 
 /* ───────────── What's new + guide (opens once after an update) ───────────── */
 const WHATS_NEW = {
-  version: "1.5.0",
+  version: "1.6.0",
   items: [
-    ["file-text", "On every note, in every mode", "Turn on Settings → Notes → “Show on all notes” to give regular notes a banner, icon and the bar under the title too. Choose separately what shows in Live Preview, Reading view and Source mode."],
-    ["printer", "PDF export", "Exporting or printing a note to PDF keeps its banner, icon and — if you like — its types, properties and tags."],
-    ["upload", "Drop files in from Finder", "Drag files or folders from Finder or Explorer onto a type or folder in the sidebar, or onto a folder's contents box, to copy them into your vault. Nothing is overwritten."],
-    ["palette", "Palette presets and your own palettes", "Add theme palettes like Catppuccin, Nord, Rosé Pine, Dracula, Gruvbox or Everforest, or make your own — paste a list of hex colours to start."],
-    ["ruler", "Note widths, any size", "Width options take any CSS length — px, em, rem, %, ch — with no CSS snippet needed."],
-    ["link", "Links under the title", "A chip under the title opens the notes that link here and the notes this one links to."],
-    ["plus", "Where New puts notes", "Settings → Sidebar → New button location: the current folder, the vault root, or a folder you choose."],
+    ["crop", "Crop and zoom banners", "Right-click a banner → Reposition & crop: drag it, zoom from 25% to 400% with the slider or scroll wheel, switch Fill and Fit, and pick a background colour for the empty space. Works on Home too."],
+    ["folder", "A folder for your banners", "Settings → Notes → Default banner folder: the banner picker shows that folder first, with one click to see every image in your vault."],
+    ["type", "Fonts for each part of a note", "Under Settings → Notes → Font options, press Elements to give titles, headings, quotes, callouts, code, tables, lists and properties their own font — for all notes, or inside one font option."],
+    ["smile", "Icon next to the title", "Settings → Notes → Note icon in page: above the title, next to it, or hidden. The sidebar, tabs and links keep their icons."],
+    ["moon", "Home banner in dark mode", "A Home banner without a dark copy is dimmed a little in dark mode. Turn it off in Settings → Home."],
+    ["zap", "Faster", "The sidebar, notes and typing do less work in large vaults, and the sidebar no longer redraws when you only edit text."],
   ],
 };
 const GUIDE = [
@@ -12659,8 +13250,15 @@ class TypeConfigModal extends TypeModal {
 
 class TypefoldSettingTab extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; this.tab = "general"; }
-  display() {
+  display(resetScroll = false) {
     const p = this.plugin, root = this.containerEl;
+    const scroller = root.closest(".vertical-tab-content") || root;
+    const prevScroll = resetScroll ? 0 : Math.max(root.scrollTop || 0, scroller.scrollTop || 0);
+    const restoreScroll = () => {
+      if (prevScroll <= 0) return;
+      if (root.scrollHeight > root.clientHeight) root.scrollTop = prevScroll;
+      if (scroller !== root && scroller.scrollHeight > scroller.clientHeight) scroller.scrollTop = prevScroll;
+    };
     root.empty();
     root.addClass("ot-settings");
     const s = p.settings;
@@ -12673,7 +13271,7 @@ class TypefoldSettingTab extends PluginSettingTab {
       const b = nav.createDiv({ cls: "ot-settings-tab" + (this.tab === id ? " is-active" : "") });
       setIcon(b.createSpan("ot-settings-tab-icon"), icon);
       b.createSpan({ text: label });
-      b.onclick = () => { this.tab = id; this.display(); };
+      b.onclick = () => { this.tab = id; this.display(true); };
     }
     const el = root.createDiv("ot-settings-body");
     const heading = (name, desc) => {
@@ -12899,7 +13497,50 @@ class TypefoldSettingTab extends PluginSettingTab {
       new Setting(el).setName("Banner width").setDesc("The default for every page. Inside the text: a rounded banner as wide as the text. Full width: a cover across the whole page, with the icon sitting on its edge. Right-click a page's banner to choose for that page alone.")
         .addDropdown((d) => d.addOptions({ inset: "Inside the text", full: "Full width" }).setValue(s.bannerWidth || "inset")
           .onChange(async (v) => { s.bannerWidth = v; await p.saveSettings(false); p.decorateAll(); }));
-      toggle("Note icons", "Icons you pick for single notes, shown above the title.", "showPageIcons", false);
+      {
+        const bfRow = new Setting(el)
+          .setName("Default banner folder")
+          .setDesc("Folder shown first when choosing a banner (including subfolders). Leave empty to show all vault images.");
+        let bfInp;
+        bfRow.addText((t) => {
+          bfInp = t;
+          t.setPlaceholder("All vault images").setValue(s.bannerFolder || "").onChange(async (v) => {
+            const clean = v.trim();
+            s.bannerFolder = clean && clean !== "/" ? normalizePath(clean) : "";
+            await p.saveSettings(false);
+          });
+          new FolderSuggest(this.app, t.inputEl);
+        });
+        bfRow.addButton((b) => b.setButtonText("Browse").onClick(() => {
+          new FolderPickerModal(p, async (picked) => {
+            const clean = picked && picked !== "/" ? normalizePath(picked) : "";
+            s.bannerFolder = clean;
+            bfInp?.setValue(clean);
+            await p.saveSettings(false);
+          }).open();
+        }));
+        if (s.bannerFolder) {
+          bfRow.addExtraButton((b) => b.setIcon("x").setTooltip("Clear banner folder").onClick(async () => {
+            s.bannerFolder = "";
+            await p.saveSettings(false);
+            this.display();
+          }));
+        }
+      }
+      new Setting(el).setName("Note icon in page")
+        .setDesc("Where to show a note's icon inside the note itself (sidebar, tabs, and link icons are unaffected). Applies to both Typefold and Iconize icons.")
+        .addDropdown((d) => d.addOptions({
+          above: "Above title",
+          inline: "Next to title",
+          none: "Hidden (don't show inside note)",
+        }).setValue(p.pageIconPos()).onChange(async (v) => {
+          s.pageIconPosition = v;
+          s.showPageIcons = v !== "none";
+          await p.saveSettings(false);
+          p.applyBodyClasses();
+          p.bumpDeco();
+          p.decorateAll();
+        }));
       toggle("Breadcrumb", "The folders a note sits in. Click a folder to show it in the sidebar; ⌘-click opens its folder note.", "showBreadcrumb");
       new Setting(el).setName("Breadcrumb place").setDesc("Header bar: in place of Obsidian's path at the top of the note, shown when you point at the bar. Above the title: inside the note.")
         .addDropdown((d) => d.addOptions({ header: "Header bar", title: "Above the title" }).setValue(s.breadcrumbPlace || "header")
@@ -13042,34 +13683,156 @@ class TypefoldSettingTab extends PluginSettingTab {
             };
           });
         }
-        // fonts: a name and a font you pick; Typefold styles the note with it
+        // fonts: a name and a font you pick; plus expandable per-element fonts (Quote, Headings, Title, etc.)
         {
           const defaults = DEFAULT_SETTINGS.noteFontOptions;
-          const cur = (Array.isArray(s.noteFontOptions) && s.noteFontOptions.length ? s.noteFontOptions : defaults).map((o) => ({ label: o.label || "", cls: o.cls || "", font: o.font || "" }));
+          const cur = (Array.isArray(s.noteFontOptions) && s.noteFontOptions.length ? s.noteFontOptions : defaults).map((o) => ({
+            label: o.label || "",
+            cls: o.cls || "",
+            font: o.font || "",
+            elements: o.elements && typeof o.elements === "object" ? { ...o.elements } : {},
+          }));
+          s.elementFonts = s.elementFonts && typeof s.elementFonts === "object" ? { ...s.elementFonts } : {};
+          this._openFontEls ||= new Set();
+          const cleanElements = (m) => {
+            const out = {};
+            for (const [k, v] of Object.entries(m || {})) {
+              const t = String(v || "").trim();
+              if (t) out[k] = t;
+            }
+            return out;
+          };
+          const countElements = (m) => Object.values(m || {}).filter((v) => String(v || "").trim()).length;
           const commit = async () => {
-            s.noteFontOptions = cur.filter((o) => o.label.trim());
+            s.noteFontOptions = cur.filter((o) => o.label.trim()).map((o) => {
+              const els = cleanElements(o.elements);
+              const next = { label: o.label, cls: o.cls, font: o.font };
+              if (Object.keys(els).length) next.elements = els;
+              return next;
+            });
+            s.elementFonts = cleanElements(s.elementFonts);
             await p.saveSettings(false);
             p.bumpDeco(); p.decorateAll();
           };
-          new Setting(el).setName("Font options").setDesc("The fonts you can pick for a note. Leave the font empty for your default font.")
+          const renderElementEditor = (parent, elMap, onCommit) => {
+            const box = parent.createDiv("ot-font-el-panel");
+            const namedOpts = cur.filter((x) => x.label.trim() && x.font.trim());
+            for (const t of TypefoldPlugin.elementFontTargets()) {
+              const erow = box.createDiv("ot-font-el-row");
+              const lbl = erow.createDiv("ot-font-el-label");
+              lbl.createSpan({ text: t.label });
+              lbl.createSpan({ cls: "ot-font-el-desc", text: t.desc });
+              const rawVal = String(elMap[t.key] || "").trim();
+              const isPresetRef = rawVal.startsWith("@") && namedOpts.some((x) => "@" + x.label.trim() === rawVal);
+              const isCustom = !!rawVal && !isPresetRef;
+              const sel = erow.createEl("select", { cls: "dropdown ot-font-el-select" });
+              sel.createEl("option", { value: "", text: "Default (inherit)" });
+              for (const no of namedOpts) {
+                sel.createEl("option", { value: "@" + no.label.trim(), text: `${no.label.trim()} (${no.font.trim()})` });
+              }
+              sel.createEl("option", { value: "__custom__", text: "Custom font…" });
+              sel.value = isPresetRef ? rawVal : (isCustom ? "__custom__" : "");
+              const cInp = erow.createEl("input", {
+                type: "text",
+                value: isCustom ? rawVal : "",
+                cls: "ot-font-input ot-font-el-custom",
+                attr: { placeholder: "Font family (e.g. Georgia)", spellcheck: "false" },
+              });
+              cInp.toggle(isCustom);
+              const paintPreview = () => {
+                const eff = p.resolveElementFont(elMap[t.key] || "");
+                const stack = eff ? TypefoldPlugin.fontStack(eff) : "";
+                lbl.style.fontFamily = stack;
+                cInp.style.fontFamily = stack;
+              };
+              paintPreview();
+              sel.onchange = () => {
+                if (sel.value === "__custom__") {
+                  cInp.toggle(true);
+                  cInp.focus();
+                } else {
+                  cInp.toggle(false);
+                  cInp.value = "";
+                  if (sel.value) elMap[t.key] = sel.value;
+                  else delete elMap[t.key];
+                  paintPreview();
+                  onCommit();
+                }
+              };
+              const setCustom = (v) => {
+                const tv = String(v || "").trim();
+                if (tv) elMap[t.key] = tv;
+                else delete elMap[t.key];
+                paintPreview();
+                onCommit();
+              };
+              cInp.onchange = () => setCustom(cInp.value);
+              new FontSuggest(this.app, cInp, p, setCustom);
+            }
+          };
+
+          new Setting(el).setName("Font options").setDesc("Pick note fonts and optionally set different fonts per element (Quote, Headings, Title, etc.) inside Default or any font option.")
             .addButton((b) => b.setButtonText("Reset").onClick(async () => {
               s.noteFontOptions = defaults.map((o) => ({ ...o }));
+              s.elementFonts = {};
               await p.saveSettings(false);
               p.bumpDeco(); p.decorateAll();
               this.display();
             }))
             .addButton((b) => b.setButtonText("Add").setCta().onClick(async () => {
-              cur.push({ label: "New font", cls: "", font: "" });
+              cur.push({ label: "New font", cls: "", font: "", elements: {} });
               s.noteFontOptions = cur;
               await p.saveSettings(false);
               this.display();
             }));
-          const list = el.createDiv("ot-style-opt-list ot-font-opt-list");
+
+          const bindElementsToggle = (wrap, btn, key, elMap) => {
+            let panelHost = null;
+            const syncBtn = () => {
+              const n = countElements(elMap);
+              const isOpen = this._openFontEls.has(key);
+              btn.setText(n ? `Elements (${n})` : "Elements");
+              btn.toggleClass("has-els", n > 0);
+              btn.toggleClass("is-open", isOpen);
+            };
+            const mountPanel = () => {
+              if (panelHost) { panelHost.remove(); panelHost = null; }
+              if (!this._openFontEls.has(key)) return;
+              panelHost = wrap.createDiv("ot-font-el-host");
+              renderElementEditor(panelHost, elMap, () => { syncBtn(); commit(); });
+            };
+            btn.onclick = (e) => {
+              e.preventDefault();
+              if (this._openFontEls.has(key)) this._openFontEls.delete(key);
+              else this._openFontEls.add(key);
+              syncBtn();
+              mountPanel();
+            };
+            syncBtn();
+            mountPanel();
+          };
+
+          const fontCard = el.createDiv("ot-settings-card ot-font-card");
+
+          // Default (All notes) element fonts row
+          const defWrap = fontCard.createDiv("ot-font-opt-wrap ot-font-default-wrap");
+          const defRow = defWrap.createDiv("ot-style-opt-row ot-font-default-row");
+          const defInfo = defRow.createDiv("ot-font-default-info");
+          defInfo.createSpan({ cls: "ot-font-default-name", text: "Default" });
+          defInfo.createSpan({ cls: "ot-font-default-sub", text: "All notes (theme body font)" });
+          const defToggle = defRow.createEl("button", {
+            cls: "ot-font-el-btn",
+            attr: { type: "button", "aria-label": "Set per-element fonts for all notes" },
+          });
+          bindElementsToggle(defWrap, defToggle, "__default__", s.elementFonts);
+
+          const list = fontCard.createDiv("ot-style-opt-list ot-font-opt-list");
           const attachDrag = bindStyleOptDrag(list, cur, commit, () => this.display());
           cur.forEach((opt, idx) => {
-            const row = list.createDiv("ot-style-opt-row");
+            const wrap = list.createDiv("ot-font-opt-wrap");
+            const row = wrap.createDiv("ot-style-opt-row");
             attachDrag(row, idx);
-            const lInp = row.createEl("input", { type: "text", value: opt.label, attr: { placeholder: "Name (e.g. Serif)" } });
+            const lInp = row.createEl("input", { type: "text", value: opt.label, cls: "ot-font-name-input", attr: { placeholder: "Name (e.g. Serif)" } });
             const fInp = row.createEl("input", { type: "text", value: opt.font, cls: "ot-font-input", attr: { placeholder: "Default font", spellcheck: "false" } });
             const paint = () => { fInp.style.fontFamily = opt.font ? TypefoldPlugin.fontStack(opt.font) : ""; lInp.style.fontFamily = fInp.style.fontFamily; };
             paint();
@@ -13077,7 +13840,12 @@ class TypefoldSettingTab extends PluginSettingTab {
             const setFont = (v) => { opt.font = v.trim(); paint(); commit(); };
             fInp.onchange = () => setFont(fInp.value);
             new FontSuggest(this.app, fInp, p, setFont);
-            const rm = row.createDiv("clickable-icon");
+            const elKey = "opt:" + idx;
+            const elBtn = row.createEl("button", {
+              cls: "ot-font-el-btn",
+              attr: { type: "button", "aria-label": "Set per-element fonts inside this preset" },
+            });
+            const rm = row.createDiv("clickable-icon ot-opt-rm");
             setIcon(rm, "x");
             rm.setAttr("aria-label", "Remove option");
             rm.onclick = async () => {
@@ -13087,6 +13855,7 @@ class TypefoldSettingTab extends PluginSettingTab {
               p.bumpDeco(); p.decorateAll();
               this.display();
             };
+            bindElementsToggle(wrap, elBtn, elKey, opt.elements);
           });
         }
       }
@@ -13123,6 +13892,8 @@ class TypefoldSettingTab extends PluginSettingTab {
       new Setting(el).setName("Banner").setDesc(s.homeBanner ? `Now: ${s.homeBanner}. Right-click the banner on Home to fill, fit or reposition it.` : "An image across the top of Home — from your vault or a link.")
         .addButton((b) => b.setButtonText(s.homeBanner ? "Change" : "Choose").onClick(() => new TaskBgModal(p, async (v) => { await p.setHomeLook({ homeBanner: v }); this.display(); }).open()))
         .addExtraButton((b) => { b.setIcon("x").setTooltip("Remove banner").onClick(async () => { await p.setHomeLook({ homeBanner: "" }); this.display(); }); b.extraSettingsEl.toggle(!!s.homeBanner); });
+      new Setting(el).setName("Dim banner in dark mode").setDesc("Slightly dims the Home banner in dark mode when it doesn't have a dark/ twin image.")
+        .addToggle((tg) => tg.setValue(s.homeBannerDim !== false).onChange(async (v) => { s.homeBannerDim = v; await p.saveSettings(false); }));
       new Setting(el).setName("Font").setDesc("The font for Home. Leave empty for your default font.")
         .addText((t) => {
           t.setValue(s.homeFont || "").setPlaceholder("Default font");
@@ -13220,9 +13991,9 @@ class TypefoldSettingTab extends PluginSettingTab {
       new Setting(el).setName(`Typefold ${p.manifest.version}`).setDesc("The guide and the list of changes in this version.")
         .addButton((b) => b.setButtonText("What's new").onClick(() => new WhatsNewModal(p, "new").open()))
         .addButton((b) => b.setButtonText("Guide").onClick(() => new WhatsNewModal(p, "guide").open()));
-      heading("Developer");
-      toggle("Reload when plugin files change", "For editing this plugin: reload it automatically when main.js or styles.css change.", "devAutoReload", false);
     }
+    restoreScroll();
+    requestAnimationFrame(restoreScroll);
   }
 }
 
