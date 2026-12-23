@@ -317,6 +317,7 @@ const DEFAULT_SETTINGS = {
   linkIcons: true,
   themeTweaks: true,
   autoFolderNotes: true,
+  devAutoReload: false,
   autoReveal: true,
   viewTabs: true,
   iconize: "sync", // "sync" = show Iconize icons and write icon changes back; "ignore"
@@ -746,6 +747,7 @@ class TypefoldPlugin extends Plugin {
     });
 
     this.applyBodyClasses();
+    if (this.settings.devAutoReload) this.watchOwnFiles();
     this.app.workspace.onLayoutReady(() => {
       this.registerEvent(this.app.vault.on("create", (f) => { if (f instanceof TFolder) this.onFolderCreated(f); }));
       this.setupViewTabs();
@@ -788,6 +790,25 @@ class TypefoldPlugin extends Plugin {
         const missing = COMPANIONS.slice(0, 3).filter((c) => !this.pluginOn(c.id)).map((c) => c.name);
         new Notice(`Typefold is ready — right-click a folder in the file explorer → “Register as object type…”.${missing.length ? `\nWorks even better with: ${missing.join(", ")} (see settings).` : ""}`, 12000);
       }
+    });
+  }
+
+  /** reload this plugin automatically when its main.js or styles.css changes on disk */
+  watchOwnFiles() {
+    if (this._watchingFiles) return;
+    this._watchingFiles = true;
+    const files = ["main.js", "styles.css"].map((f) => `${this.manifest.dir}/${f}`);
+    const stamp = async () => (await Promise.all(files.map((f) => this.app.vault.adapter.stat(f)))).map((s) => s?.mtime || 0).join(",");
+    stamp().then((initial) => {
+      this.registerInterval(window.setInterval(async () => {
+        const plugins = this.app.plugins, id = this.manifest.id;
+        if (plugins.plugins[id] !== this || !this._loaded || !this.settings.devAutoReload) return; // a replaced copy must not keep reloading the live one
+        if ((await stamp()) === initial) return;
+        if (this._reloading) return;
+        this._reloading = true;
+        await plugins.disablePlugin(id);
+        await plugins.enablePlugin(id);
+      }, 2500));
     });
   }
 
@@ -890,6 +911,7 @@ class TypefoldPlugin extends Plugin {
     this._typeFoldersCache = null;
     this._typeRootCache = null;
     await this.saveData(this.settings);
+    if (this.settings.devAutoReload) this.watchOwnFiles(); // works as soon as it's switched on
     this.applyBodyClasses();
     if (rebuild) this.rebuild();
   }
@@ -13991,6 +14013,8 @@ class TypefoldSettingTab extends PluginSettingTab {
       new Setting(el).setName(`Typefold ${p.manifest.version}`).setDesc("The guide and the list of changes in this version.")
         .addButton((b) => b.setButtonText("What's new").onClick(() => new WhatsNewModal(p, "new").open()))
         .addButton((b) => b.setButtonText("Guide").onClick(() => new WhatsNewModal(p, "guide").open()));
+      heading("Developer");
+      toggle("Reload when plugin files change", "For editing this plugin: reload it automatically when main.js or styles.css change.", "devAutoReload", false);
     }
     restoreScroll();
     requestAnimationFrame(restoreScroll);
