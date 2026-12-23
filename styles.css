@@ -987,6 +987,11 @@ body.ot-replace-explorer .workspace-tab-header[data-type="file-explorer"] { disp
 .ot-nav-row .ot-icon, .ot-list-header .ot-icon, .ot-home-row .ot-icon {
   background: color-mix(in srgb, var(--ot-color) 16%, var(--background-primary));
 }
+/* folders that aren't object types: just the icon, no tile behind it */
+.ot-nav-row .ot-folder-icon.ot-plain-icon { width: 16px; height: 16px; flex: none; align-items: center; justify-content: center; background: none; }
+.ot-nav-row .ot-folder-icon.ot-plain-icon svg { width: 15px !important; height: 15px !important; }
+body.is-mobile .ot-nav-row .ot-folder-icon.ot-plain-icon { width: 20px; height: 20px; }
+body.is-mobile .ot-nav-row .ot-folder-icon.ot-plain-icon svg { width: 17px !important; height: 17px !important; }
 .ot-nav-row.is-selected { background: var(--ot-highlight-strong); color: var(--text-normal); font-weight: 600; }
 .ot-nav-row.is-selected .ot-nav-label { color: var(--text-normal); }
 /* home type cards: gradient wash stays behind the content */

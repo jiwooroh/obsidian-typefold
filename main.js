@@ -9786,6 +9786,7 @@ class TypefoldView extends ItemView {
         if (it.type === "folder" && f instanceof TFolder) {
           const key = p.folderSelectKey(f.path);
           const fk2 = key && p.parseFolderKey(key);
+          if (!key || fk2) ic.addClass("ot-plain-icon");
           const fi = p.nearestIconForFolder(f.path, fk2 ? fk2.type : null);
           if (fi) p.paintResolvedIcon(ic, fi, "folder", NO_COLOR);
           else setIcon(ic, "folder");
@@ -10057,7 +10058,9 @@ class TypefoldView extends ItemView {
       r.style.paddingLeft = `${8 + depth * 16}px`;
       if (key === this.selected) r.addClass("is-selected");
       const custom = p.settings.types[key];
-      const ic = r.createSpan("ot-folder-icon");
+      // only object types get a coloured tile; ordinary folders show the bare icon
+      const isType = !p.parseFolderKey(p.folderSelectKey(path) || key);
+      const ic = r.createSpan("ot-folder-icon" + (isType ? "" : " ot-plain-icon"));
       const iz = !custom?.icon && p.iconizeInfo(path);
       if (custom?.icon) paintIcon(ic, custom.icon, custom.color || p.colorFor(typeKey));
       else if (iz) {
@@ -10078,7 +10081,16 @@ class TypefoldView extends ItemView {
       setIcon(pal, "palette");
       pal.setAttr("aria-label", "Change icon & color");
       pal.onclick = (e) => { e.stopPropagation(); new TypeConfigModal(p, key, () => this.render()).open(); };
-      r.onclick = (evt) => this.select(key, { evt });
+      r.onclick = (evt) => {
+        // a folder note opens on click; a folder without one has nothing to open, so its row folds and unfolds it
+        if (p.folderNoteOf(path) || !r.hasClass("has-children")) return this.select(key, { evt });
+        const isOpen = !!p.settings.expanded[key];
+        // with the list panel showing, the first click on an open folder only lists its notes
+        if (isOpen && !p.settings.listClosed && this.selected !== key) return this.select(key, { evt });
+        if (isOpen) delete p.settings.expanded[key];
+        else { p.collapseOthers(typeKey, path); p.settings.expanded[key] = true; }
+        this.select(key, { evt, expChanged: true });
+      };
 
       r.draggable = !Platform.isMobile;
       r.ondragstart = (e) => {
