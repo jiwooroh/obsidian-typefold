@@ -503,6 +503,17 @@ body.ot-theme .mod-root .workspace-tab-header.is-active { background-color: var(
 .ot-parent-icon-check svg { width: 15px; height: 15px; }
 .ot-setting-icon { margin-right: 8px; vertical-align: middle; }
 
+.ot-style-adv {
+  display: flex; align-items: center; gap: 4px; margin-top: 8px; padding: 5px 4px; border-radius: 6px;
+  font-size: 12px; color: var(--text-muted); cursor: pointer;
+}
+.ot-style-adv:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.ot-style-adv-chev { display: inline-flex; flex: none; transition: transform .12s; }
+.ot-style-adv-chev svg { width: 13px; height: 13px; }
+.ot-style-adv.is-open .ot-style-adv-chev { transform: rotate(90deg); }
+.ot-style-adv-sum { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-faint); }
+.ot-style-adv ~ .ot-style-width-seg { margin-bottom: 6px; }
+
 /* banner button next to chips */
 .ot-chip-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;

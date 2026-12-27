@@ -260,6 +260,24 @@ const THUMB_KEYS = ["cover", "banner", "image", "thumbnail", "photo", "poster"];
 const HIDDEN_SUBTITLE_KEYS = ["tags", "tag", "aliases", "alias", "cssclasses", "cssclass", "collections", "created", "modified", "updated", "date created", "date modified", ...THUMB_KEYS];
 const IMG_EXT = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
 const DOC_EXT = ["pdf", "docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt", "hwp", "hwpx", "txt", "epub", "key", "pages", "numbers"];
+const CODE_EXT = ["ipynb", "py", "r", "rmd", "qmd", "jl", "m", "js", "mjs", "cjs", "ts", "jsx", "tsx", "vue", "svelte", "html", "htm", "css", "scss", "less",
+  "json", "jsonl", "geojson", "yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "env", "log", "tsv", "sql", "sh", "bash", "zsh", "bat", "ps1",
+  "c", "h", "cc", "cpp", "hpp", "cs", "java", "kt", "swift", "go", "rs", "rb", "php", "pl", "lua", "dart", "scala", "tex", "bib", "rst"];
+const DATA_EXT = ["json", "jsonl", "geojson", "yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "env"];
+const KNOWN_EXT = new Set(["md", "canvas", "base", ...DOC_EXT, ...IMG_EXT, ...CODE_EXT]);
+/** the plain icon for a file, by its extension */
+function fileTypeIcon(f) {
+  const e = String(f?.extension || "").toLowerCase();
+  if (e === "md") return "file-text";
+  if (e === "canvas") return "layout-dashboard";
+  if (e === "base") return "table";
+  if (e === "pdf") return "file-type";
+  if (IMG_EXT.includes(e)) return "image";
+  if (e === "ipynb") return "notebook-text";
+  if (DATA_EXT.includes(e)) return "braces";
+  if (CODE_EXT.includes(e)) return "file-code";
+  return "file";
+}
 const FILE_COLLECTIONS = [
   { key: "file:images", label: "Images", icon: "image", color: "#32ADE6", ext: IMG_EXT },
   { key: "file:pdfs", label: "PDFs", icon: "file-text", color: "#FF3B30", ext: ["pdf"] },
@@ -611,6 +629,7 @@ class TypefoldPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("css-change", () => {
       const dark = document.body.classList.contains("theme-dark");
       if (dark !== this._wasDark) { this._wasDark = dark; this.rethemeBanners(); }
+      this.applyNoteWidths(); // the new theme may or may not bring its own block widths
     }));
     const resetTwins = (f) => { if (f && IMG_EXT.includes(String(f.extension || "").toLowerCase())) { this._twins = null; IMG_SRC_CACHE.clear(); } };
     this.registerEvent(this.app.vault.on("create", resetTwins));
@@ -1759,6 +1778,58 @@ class TypefoldPlugin extends Plugin {
       return { ...merged, cls: this.widthOptClass(merged) };
     });
   }
+  /** block widths: the cssclasses many themes share (table-wide, bases-max, img-100…); kind: "table" | "bases" | "img" */
+  blockWidthOpts(kind) {
+    return [
+      { label: "Default", cls: "", tip: "Same as the text" },
+      { label: "Wide", cls: `${kind}-wide`, tip: "Wide line width", width: "min(calc(PANE * .9), var(--line-width-wide, 50em))" },
+      { label: "Max", cls: `${kind}-max`, tip: "Max line width (90% of the pane)", width: "calc(PANE * .9)" },
+      { label: "100%", cls: `${kind}-100`, tip: "The whole pane", width: "PANE" },
+    ];
+  }
+  /** does the theme (or a snippet) already style these classes? Then Typefold only sets the class */
+  themeHasBlockWidths() {
+    if (document.body.classList.contains("block-width-off")) return false; // turned off in Style Settings
+    const cc = this.app.customCss;
+    const styles = [cc?.styleEl, ...(cc?.extraStyleEls || [])];
+    return styles.some((el) => el?.textContent?.includes(".table-100"));
+  }
+  /** tables, bases and images can be wider than the text: keep the pane's width in --ot-pane-w */
+  watchPaneWidth(view) {
+    if (view._otPaneRO) return;
+    const ro = new ResizeObserver(() => {
+      const sc = [...view.contentEl.querySelectorAll(".cm-scroller, .markdown-preview-view")].find((x) => x.clientWidth);
+      if (sc) view.contentEl.style.setProperty("--ot-pane-w", `${sc.clientWidth}px`);
+    });
+    ro.observe(view.contentEl);
+    view._otPaneRO = ro;
+    (this._coverROs ||= new Set()).add(ro);
+  }
+  /** fallback CSS for themes without block widths */
+  blockWidthCss() {
+    if (this.themeHasBlockWidths()) return [];
+    const css = [];
+    const live = (c) => `.markdown-source-view.mod-cm6.${c} > .cm-editor > .cm-scroller > .cm-sizer > .cm-contentContainer > .cm-content >`;
+    const read = (c) => `.markdown-reading-view > .markdown-preview-view.${c} > .markdown-preview-sizer >`;
+    const pane = "var(--ot-pane-w, 100%)";
+    // centred on the text column
+    const box = (w) => `{ --ot-block-w: ${w}; box-sizing: border-box !important; max-width: none !important; width: var(--ot-block-w) !important; margin-inline: calc((100% - var(--ot-block-w)) / 2) !important; }`;
+    for (const kind of ["table", "bases", "img"]) for (const o of this.blockWidthOpts(kind)) {
+      if (!o.cls) continue;
+      const c = o.cls, w = o.width.replace(/PANE/g, pane);
+      if (kind === "table") css.push(
+        // the editor's table widget has 16px of room on each side for its handles
+        `${live(c)} .cm-table-widget ${box(`min(${pane}, calc(${w} + 32px))`)}`,
+        `${read(c)} .el-table ${box(w)}`,
+        `${live(c)} .cm-table-widget :is(.table-wrapper, table), ${read(c)} .el-table > table { width: 100% !important; max-width: none !important; }`);
+      else if (kind === "bases") css.push(`${live(c)} :is(.cm-lang-base, .bases-embed), ${read(c)} .el-pre > .bases-embed, ${read(c)} .el-p > p > .bases-embed ${box(w)}`);
+      else css.push(
+        `${live(c)} .image-embed, ${live(c)} * > .image-embed:not(.bases-embed *, .markdown-embed *, .callout *, table *, li *), ${read(c)} .el-p > p > .image-embed:not([width]), ${read(c)} .el-p > p > img:not([width]) ${box(w)}`,
+        `${live(c)} .image-embed img, ${live(c)} * > .image-embed:not(.bases-embed *, .markdown-embed *, .callout *, table *, li *) img, ${read(c)} .el-p > p > .image-embed:not([width]) img { width: 100% !important; max-width: none !important; }`,
+        `${read(c)} .el-p > p > :is(.image-embed, img):not([width]) { display: block; }`);
+    }
+    return css;
+  }
   applyNoteWidths() {
     const existing = document.getElementById("ot-note-widths");
     if (this.settings.enableNoteStyle === false) { existing?.remove(); return; }
@@ -1773,6 +1844,7 @@ class TypefoldPlugin extends Plugin {
         `.markdown-source-view.mod-cm6${c} .cm-sizer, .markdown-preview-view${c} .markdown-preview-sizer { max-width: ${w} !important; width: 100% !important; margin-inline: auto !important; }`,
       );
     }
+    css.push(...this.blockWidthCss());
     const text = css.join("\n");
     if (!text) { existing?.remove(); return; }
     if (existing) { if (existing.textContent !== text) existing.textContent = text; return; }
@@ -1967,13 +2039,25 @@ class TypefoldPlugin extends Plugin {
     this.decorateAll();
     window.setTimeout(() => { this.bumpDeco(); this.decorateAll(); }, 100);
   }
+  /** close a popover when another pane takes over. Obsidian can report the click that opened it as a pane change
+      a moment later, so a change to the pane the button sits in (still on the same note) leaves it open */
+  closeOnPaneChange(anchorEl, close, filePath) {
+    const host = anchorEl.closest(".workspace-leaf");
+    return this.app.workspace.on("active-leaf-change", (leaf) => {
+      if (host && leaf?.containerEl === host && (!filePath || leaf.view?.file?.path === filePath)) return;
+      close();
+    });
+  }
   closeNoteStylePopover() {
     if (!this._stylePop) return;
     this._stylePop.cleanup();
     this._stylePop = null;
   }
   openNoteStylePopover(anchorEl, file) {
-    if (this._stylePop?.anchor === anchorEl) { this.closeNoteStylePopover(); return; }
+    // the bar under the title is redrawn after a change, so compare the pane and note rather than the button element
+    const host = anchorEl.closest(".workspace-leaf");
+    const cur = this._stylePop;
+    if (cur && (cur.anchor === anchorEl || (host && cur.host === host && cur.path === file.path))) { this.closeNoteStylePopover(); return; }
     this.closeNoteStylePopover();
     this.closeTypePopover?.();
     const pop = document.body.createDiv("ot-style-popover");
@@ -1981,6 +2065,11 @@ class TypefoldPlugin extends Plugin {
     const fOpts = this.noteFontOpts(), wOpts = this.noteWidthOpts();
     let curFont = this.activeStyleOption(file, fOpts)?.cls || "";
     let curWidth = this.activeStyleOption(file, wOpts)?.cls || "";
+    const blocks = [["table", "Tables"], ["bases", "Bases"], ["img", "Images"]].map(([kind, name]) => {
+      const opts = this.blockWidthOpts(kind);
+      return { kind, name, opts, cur: this.activeStyleOption(file, opts)?.cls || "" };
+    });
+    let advOpen = false; // always starts folded
 
     const render = () => {
       pop.empty();
@@ -2016,32 +2105,56 @@ class TypefoldPlugin extends Plugin {
           };
         }
       }
+      {
+        const adv = pop.createDiv("ot-style-adv" + (advOpen ? " is-open" : ""));
+        adv.setAttr("role", "button");
+        adv.setAttr("aria-expanded", String(advOpen));
+        setIcon(adv.createSpan("ot-style-adv-chev"), "chevron-right");
+        adv.createSpan({ text: "Advanced" });
+        const set = blocks.filter((b) => b.cur).map((b) => `${b.name}: ${b.opts.find((o) => o.cls === b.cur)?.label || ""}`);
+        if (!advOpen && set.length) adv.createSpan({ cls: "ot-style-adv-sum", text: set.join(" · ") });
+        adv.onclick = () => { advOpen = !advOpen; render(); place(); };
+        for (const b of advOpen ? blocks : []) {
+          pop.createDiv({ cls: "ot-type-pop-head", text: b.name });
+          const seg = pop.createDiv("ot-style-width-seg");
+          for (const o of b.opts) {
+            const btn = seg.createDiv({ cls: "ot-style-width-btn" + (o.cls === b.cur ? " is-active" : ""), text: o.label });
+            btn.setAttr("aria-label", o.tip);
+            btn.onclick = async () => { b.cur = o.cls; render(); await this.setNoteStyleClass(file, b.opts, o.cls); };
+          }
+        }
+      }
     };
-    render();
 
     const r = anchorEl.getBoundingClientRect();
     const pw = 256;
     const left = Math.max(8, Math.min(r.left, window.innerWidth - pw - 8));
     pop.style.left = `${left}px`;
     pop.style.top = `${r.bottom + 6}px`;
-    window.requestAnimationFrame(() => {
+    const place = () => window.requestAnimationFrame(() => {
       if (!pop.isConnected) return;
       const pr = pop.getBoundingClientRect();
-      if (pr.bottom > window.innerHeight - 8) pop.style.top = `${Math.max(8, r.top - pr.height - 6)}px`;
+      if (pr.bottom > window.innerHeight - 8) pop.style.top = `${Math.max(8, Math.min(r.top - pr.height - 6, window.innerHeight - pr.height - 8))}px`;
     });
+    render();
+    place();
 
     const onDown = (e) => {
       if (pop.contains(e.target) || anchorEl.contains(e.target)) return;
+      const btn = e.target.closest?.(".ot-style-btn");
+      if (btn && host && btn.closest(".workspace-leaf") === host) return; // its own click closes it
       this.closeNoteStylePopover();
     };
     const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); this.closeNoteStylePopover(); } };
-    const leafRef = this.app.workspace.on("active-leaf-change", () => this.closeNoteStylePopover());
+    const leafRef = this.closeOnPaneChange(anchorEl, () => this.closeNoteStylePopover(), file.path);
     window.setTimeout(() => {
       document.addEventListener("mousedown", onDown, true);
       document.addEventListener("keydown", onKey, true);
     }, 0);
     this._stylePop = {
       anchor: anchorEl,
+      host,
+      path: file.path,
       el: pop,
       cleanup: () => {
         document.removeEventListener("mousedown", onDown, true);
@@ -2154,7 +2267,7 @@ class TypefoldPlugin extends Plugin {
       this.closeTypePopover();
     };
     const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); this.closeTypePopover(); } };
-    const leafRef = this.app.workspace.on("active-leaf-change", () => this.closeTypePopover());
+    const leafRef = this.closeOnPaneChange(anchorEl, () => this.closeTypePopover(), file.path);
     window.setTimeout(() => {
       document.addEventListener("mousedown", onDown, true);
       document.addEventListener("keydown", onKey, true);
@@ -2294,13 +2407,20 @@ class TypefoldPlugin extends Plugin {
     return this.settings.types[key]?.registered ? [...notes, ...this.nonNoteFiles(this.typeFolders(key))] : notes;
   }
 
-  /** PDFs, canvases, bases and images inside these folders (types only index notes, but the list should show them too) */
+  /** should this file be listed? Known kinds always; anything else when Obsidian can open it or “Detect all file extensions” is on */
+  showsFile(f) {
+    const e = String(f?.extension || "").toLowerCase();
+    if (!e) return false;
+    if (KNOWN_EXT.has(e)) return true;
+    return !!this.app.vault.getConfig?.("showUnsupportedFiles") || !!this.app.viewRegistry?.isExtensionRegistered?.(e);
+  }
+
+  /** every other file inside these folders: PDFs, canvases, bases, images, code… (types only index notes, but the list should show them too) */
   nonNoteFiles(folders) {
     if (!folders.length) return [];
     if (!this._nonNotes) {
-      const show = new Set(["canvas", "base", ...DOC_EXT, ...IMG_EXT]);
       const bases = normalizePath(this.settings.basesFolder || "Typefold") + "/";
-      this._nonNotes = this.app.vault.getFiles().filter((f) => show.has(f.extension.toLowerCase()) && !f.path.startsWith(bases));
+      this._nonNotes = this.app.vault.getFiles().filter((f) => f.extension !== "md" && this.showsFile(f) && !f.path.startsWith(bases));
     }
     const prefixes = folders.map((d) => d + "/");
     return this._nonNotes.filter((f) => prefixes.some((p) => f.path.startsWith(p)));
@@ -3842,6 +3962,7 @@ class TypefoldPlugin extends Plugin {
     const file = view.file;
     const root = view.contentEl;
     this.watchViewMode(view);
+    this.watchPaneWidth(view);
     const mode = view.getMode?.() || "source";
     const vmode = this.viewModeOf(view);
     const modePref = this.noteDisplayForMode(vmode);
@@ -4340,10 +4461,12 @@ class TypefoldPlugin extends Plugin {
     if (this.settings.enableNoteStyle !== false) {
       const curF = this.activeStyleOption(file, this.noteFontOpts());
       const curW = this.activeStyleOption(file, this.noteWidthOpts());
-      const hasCustom = !!(curF?.cls || curW?.cls);
+      const curBlocks = [["table", "Tables"], ["bases", "Bases"], ["img", "Images"]]
+        .map(([k, name]) => ({ name, o: this.activeStyleOption(file, this.blockWidthOpts(k)) })).filter((b) => b.o?.cls);
+      const hasCustom = !!(curF?.cls || curW?.cls || curBlocks.length);
       const stBtn = chips.createDiv("ot-chip-btn ot-style-btn" + (hasCustom ? " is-active" : ""));
       setIcon(stBtn, "sliders-horizontal");
-      const summary = [curF?.cls && curF.label, curW?.cls && curW.label].filter(Boolean).join(" · ");
+      const summary = [curF?.cls && curF.label, curW?.cls && curW.label, ...curBlocks.map((b) => `${b.name}: ${b.o.label}`)].filter(Boolean).join(" · ");
       stBtn.setAttr("aria-label", summary ? `Note style (${summary})` : "Note style (font & width)");
       stBtn.onclick = (evt) => { evt.stopPropagation(); this.openNoteStylePopover(stBtn, file); };
     }
@@ -5250,7 +5373,6 @@ class TypefoldPlugin extends Plugin {
       path: file.path,
     };
     if (view) view._otFolderBox = state;
-    const showExt = ["md", "canvas", "base", ...DOC_EXT, ...IMG_EXT];
     const bases = normalizePath(this.settings.basesFolder || "Typefold") + "/";
     const openInNav = (k) => this.activateView().then(() => this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view?.select(k));
     const isMulti = Array.isArray(folderOrFolders);
@@ -5271,7 +5393,7 @@ class TypefoldPlugin extends Plugin {
           .filter((c) => c instanceof TFolder && !c.name.startsWith(".") && !this.isArchived(c.path))
           .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
         const files = dir.children
-          .filter((c) => c.extension && c !== file && showExt.includes(c.extension.toLowerCase()) && !this.isFolderNote(c) && !this.isArchived(c.path) && !c.path.startsWith(bases))
+          .filter((c) => c.extension && c !== file && this.showsFile(c) && !this.isFolderNote(c) && !this.isArchived(c.path) && !c.path.startsWith(bases))
           .sort((a, b) => a.basename.localeCompare(b.basename, undefined, { numeric: true }));
         const cKey = typeKey ? (dir.path === this.typeRoot(typeKey) ? typeKey : this.folderKey(typeKey, dir.path)) : dir.path;
         const entries = this.sortByTreeOrder(cKey, [
@@ -5437,7 +5559,7 @@ class TypefoldPlugin extends Plugin {
 
       const fileKindMeta = (f) => ({
         label: f.extension === "md" ? "Note" : f.extension.toUpperCase(),
-        icon: f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : IMG_EXT.includes(f.extension.toLowerCase()) ? "image" : "file",
+        icon: fileTypeIcon(f),
       });
 
       if (state.view === "list") {
@@ -6400,7 +6522,7 @@ class TypefoldPlugin extends Plugin {
       this.closePropChipPopover();
     };
     const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); this.closePropChipPopover(); } };
-    const leafRef = this.app.workspace.on("active-leaf-change", () => this.closePropChipPopover());
+    const leafRef = this.closeOnPaneChange(anchorEl, () => this.closePropChipPopover());
     window.setTimeout(() => {
       document.addEventListener("mousedown", onDown, true);
       document.addEventListener("keydown", onKey, true);
@@ -9596,7 +9718,7 @@ class TypefoldView extends ItemView {
       const ic = r.createSpan("ot-folder-icon");
       const li = p.linkIconFor(f.path, "");
       if (li) p.paintResolvedIcon(ic, li, "file-text", NO_COLOR);
-      else setIcon(ic, f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : "file");
+      else setIcon(ic, fileTypeIcon(f));
       r.createSpan({ cls: "ot-nav-label", text: f.basename });
       this.extBadge(r, f);
       if (f.path === active) r.addClass("is-active-note");
@@ -9806,7 +9928,7 @@ class TypefoldView extends ItemView {
         if (it.type === "file" && f && !(f instanceof TFolder)) {
           const li = p.linkIconFor(f.path, "");
           if (li) p.paintResolvedIcon(ic, li, "file-text", NO_COLOR);
-          else setIcon(ic, f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : "file");
+          else setIcon(ic, fileTypeIcon(f));
           label();
           this.extBadge(r, f);
           this.bindFile(r, f);
@@ -9930,16 +10052,15 @@ class TypefoldView extends ItemView {
     const p = this.plugin;
     const tf = folder && this.app.vault.getAbstractFileByPath(folder);
     if (!(tf instanceof TFolder)) return [];
-    const show = ["md", "canvas", "base", ...DOC_EXT, ...IMG_EXT];
     const bases = normalizePath(p.settings.basesFolder || "Typefold") + "/";
     return tf.children
-      .filter((c) => c.extension && show.includes(c.extension.toLowerCase()) && !p.isFolderNote(c) && !p.isArchived(c.path) && !c.path.startsWith(bases))
+      .filter((c) => c.extension && p.showsFile(c) && !p.isFolderNote(c) && !p.isArchived(c.path) && !c.path.startsWith(bases))
       .sort((a, b) => a.basename.localeCompare(b.basename, undefined, { numeric: true }));
   }
 
   /** a small DOCX / CSV / PDF tag at the right of a file row (nothing for notes) */
   extBadge(row, f) {
-    if (!f?.extension || f.extension === "md") return;
+    if (!f?.extension || f.extension === "md" || f.extension.length > 8) return;
     row.createSpan({ cls: "ot-ext-badge ot-row-ext", text: f.extension.toUpperCase() });
   }
 
@@ -9965,7 +10086,7 @@ class TypefoldView extends ItemView {
           const pIc = p.resolvedParentIcon(f);
           if (pIc) p.paintResolvedIcon(ic, pIc, "file-text", NO_COLOR);
           else {
-            const icon = f.extension === "md" ? "file-text" : f.extension === "canvas" ? "layout-dashboard" : f.extension === "base" ? "table" : f.extension === "pdf" ? "file-type" : IMG_EXT.includes(f.extension.toLowerCase()) ? "image" : "file";
+            const icon = fileTypeIcon(f);
             setIcon(ic, icon);
           }
         }
@@ -11557,14 +11678,12 @@ class ConfirmModal extends Modal {
 
 /* ───────────── What's new + guide (opens once after an update) ───────────── */
 const WHATS_NEW = {
-  version: "1.6.0",
+  version: "1.7.0",
   items: [
-    ["crop", "Crop and zoom banners", "Right-click a banner → Reposition & crop: drag it, zoom from 25% to 400% with the slider or scroll wheel, switch Fill and Fit, and pick a background colour for the empty space. Works on Home too."],
-    ["folder", "A folder for your banners", "Settings → Notes → Default banner folder: the banner picker shows that folder first, with one click to see every image in your vault."],
-    ["type", "Fonts for each part of a note", "Under Settings → Notes → Font options, press Elements to give titles, headings, quotes, callouts, code, tables, lists and properties their own font — for all notes, or inside one font option."],
-    ["smile", "Icon next to the title", "Settings → Notes → Note icon in page: above the title, next to it, or hidden. The sidebar, tabs and links keep their icons."],
-    ["moon", "Home banner in dark mode", "A Home banner without a dark copy is dimmed a little in dark mode. Turn it off in Settings → Home."],
-    ["zap", "Faster", "The sidebar, notes and typing do less work in large vaults, and the sidebar no longer redraws when you only edit text."],
+    ["table", "Wider tables, bases and images", "Press the note style button under a title and open Advanced: tables, bases and images can each be Wide, Max or 100% of the pane while the text keeps its width. It uses the same classes as many themes (table-wide, bases-max, img-100…)."],
+    ["file-code", "Code files in the sidebar", "Notebooks, JSON, Python, YAML, HTML and other code files now show in the folder tree, the list and folder contents. With Obsidian's “Detect all file extensions” on, every other file with an extension shows too."],
+    ["mouse-pointer-click", "Folders open when you click them", "A folder without a folder note opens and closes when you click its name. Only object types keep the coloured tile behind their icon."],
+    ["wrench", "Fixed", "The note style, type and tag colour popups no longer close right after you open them."],
   ],
 };
 const GUIDE = [

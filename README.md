@@ -17,7 +17,7 @@ Feels like too much? Almost every part of Typefold can be switched off — see [
 ## Features
 
 ### Sidebar navigator
-- Your types, each with its own icon and colour, and the full folder tree under each — subfolders, sub-subfolders and the files in them (PDFs and documents included, with a small file-type tag).
+- Your types, each with its own icon and colour, and the full folder tree under each — subfolders, sub-subfolders and the files in them (PDFs, documents and code files such as notebooks, JSON and Python included, with a small file-type tag; turn on Obsidian's *Detect all file extensions* to see everything else).
 - Shortcuts at the top — **Home**, **Inbox** (every note or document that isn't in a type) and **Calendar** — then small foldable **Favorites** (your core Bookmarks) and **Recents** sections, your **Object Types** and **Files**.
 - An optional second panel lists the selected type or folder: sort by title / created / edited, group by date, folder or any property, and choose what each row shows — a two-line preview, tags, any properties.
 - Expand / collapse everything in one click, drag to reorder types, reorder folders and notes with Move up / Move down, archive what you don't need to see.
@@ -73,6 +73,7 @@ One dialog for creating and editing a type, in three tabs:
 - A Notion-like top: a banner as wide as the text (or a cover across the whole note with the icon on its edge), then the title, type chips, a properties chip, and buttons to set an icon, a banner and the note's style.
 - **Types from the title bar**: the type chip opens a picker — tick one or more object types for the note.
 - **Note style**: set a note's width and font from the bar or the ⋯ menu. Font options are fonts you pick from those installed, and titles, headings, quotes, callouts, code, tables, lists and properties can each have their own; width options take any CSS length (px, em, %, ch…).
+- **Wider tables, bases and images**: under *Advanced* in the note style popup, each can be Wide, Max (90% of the pane) or 100% while the text keeps its width. Typefold sets the classes many themes share (`table-wide`, `bases-max`, `img-100`…) and does the sizing itself if your theme doesn't.
 - **Folder contents** under folder notes and type pages, as a List, a Gallery with previews or a Board, grouped by any property.
 - **Properties under the title**: the properties chip opens an editable box, written in Markdown (line breaks kept). List values show as chips you can colour (shared with Pretty Properties when installed). Right-click a property to rename it, change its type, choose when it shows (always, when filled, never), move or remove it; drag to reorder. Prefer Obsidian's own Properties? *Settings → Notes → Properties view*.
 - **Note icon** above the title, next to it, or hidden inside the note.
